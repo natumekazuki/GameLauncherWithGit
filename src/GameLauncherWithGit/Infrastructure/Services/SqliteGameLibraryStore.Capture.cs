@@ -518,7 +518,7 @@ public sealed partial class SqliteGameLibraryStore
         var times = all.Where(x => selected.Contains(x.Id)).Select(x => x.ReceivedAt).ToArray();
         if (times.Length > 0)
         {
-            // Explicit reapplication resolves selected historical items regardless of their original settle time.
+            // 明示再適用では、選択した保存済み項目の確定待ちが終わっていなくても照合する。
             var now = DateTimeOffset.UtcNow;
             var closedAt = times.Max() + ScenarioTextProcessor.SpeakerResolutionDelay;
             await ResolveCaptureSpeakersCoreAsync(sessionId, times.Min(), now > closedAt ? now : closedAt, changed);
@@ -528,13 +528,13 @@ public sealed partial class SqliteGameLibraryStore
     public Task ResolveCaptureSpeakersAsync(long sessionId, DateTimeOffset since, DateTimeOffset now,
         IReadOnlyCollection<long>? sequences = null) => ResolveCaptureSpeakersCoreAsync(sessionId, since, now, null, sequences?.ToHashSet());
 
-    /// <summary>Loads matching context for one capture round but writes only the requested automatic values.</summary>
+    /// <summary>同じ取得回の照合に必要な受信を読み込み、指定された範囲の自動話者だけを書き込む。</summary>
     private async Task ResolveCaptureSpeakersCoreAsync(long sessionId, DateTimeOffset since,
         DateTimeOffset now, IReadOnlySet<long>? selected, IReadOnlySet<long>? sequences = null)
     {
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
-        // A name can precede the earliest target by a window, and its competing body by another window.
+        // 最も早い対象本文より照合窓一つ分前に名前、そのさらに一つ分前に競合する本文があり得る。
         var contextSince = (since - ScenarioTextProcessor.SpeakerResolutionDelay).ToUniversalTime().ToString("O");
         var events = new List<CaptureReceived>();
         await using (var query = CaptureCommand(connection, null, """
@@ -555,10 +555,10 @@ public sealed partial class SqliteGameLibraryStore
             while (await reader.ReadAsync()) items.Add(ReadCaptureItem(reader));
         await using var transaction = connection.BeginTransaction();
         var pendingIds = sequences is null ? null : items.Where(x => sequences.Contains(x.Sequence)).Select(x => x.Id).ToHashSet();
-        // Compare all surrounding originals, then limit writes to ready or explicitly selected items.
+        // 前後の原文を含めて比較し、確定待ちの終了した項目または明示選択された項目だけを書き込む。
         foreach (var (id, speaker) in ScenarioTextProcessor.MatchSpeakers(events, items, now))
         {
-            // Surrounding candidates provide evidence without authorizing writes to their items.
+            // 照合のためだけに読み込んだ項目には書き込まない。
             if (selected?.Contains(id) == false || pendingIds?.Contains(id) == false) continue;
             await using var update = CaptureCommand(connection, transaction,
                 "UPDATE CaptureItems SET AutoSpeakerText=$speaker WHERE Id=$id AND HasManualSpeaker=0", ("$id", id), ("$speaker", speaker));

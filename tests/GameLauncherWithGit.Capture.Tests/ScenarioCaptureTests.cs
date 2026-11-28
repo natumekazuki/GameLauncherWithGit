@@ -199,7 +199,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.NotEqual(session, Assert.Single(await _store.GetCaptureSessionsAsync(newProfile.Id)).Id);
     }
 
-    /// <summary>Waits for late names and rejects competing bodies, invalid name input, and conflicting sources.</summary>
+    /// <summary>名前の後着を待ち、対応の曖昧な名前、不正な名前、名前用途以外の受信を採用しないことを確認する。</summary>
     // @test-value v2
     // kind = "invariant"
     // claim = "登録なしで名前取得元の単一行を使い、後着を待ち、空・複数行・曖昧な対応を確定しない"
@@ -229,7 +229,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Null(ScenarioTextProcessor.MatchSpeakers([.. events, events[1] with { Sequence = 3, Text = "寿季" }], [item], time.AddSeconds(3))[1]);
     }
 
-    /// <summary>Creates a deterministic run with names received on either side of their own body, or a missing name.</summary>
+    /// <summary>本文に対する名前の先着・後着や欠損を再現できる受信列を作る。</summary>
     private static CaptureReceived[] SpeakerRun(DateTimeOffset start, int interval, int nameOffset, string?[] names) =>
         names.SelectMany((name, index) => new[]
             {
@@ -240,13 +240,13 @@ public sealed class ScenarioCaptureTests : IDisposable
             .OrderBy(x => x.Time)
             .Select((x, index) => Receive(index + 1, x.Text!, x.Role, x.Time)).ToArray();
 
-    /// <summary>Uses the production splitter to construct the managed matcher input for one synthetic capture session.</summary>
+    /// <summary>本番と同じ分割処理で、合成した1取得回の話者照合用の本文項目を作る。</summary>
     private static CaptureTextItem[] SpeakerItems(CaptureReceived[] events) => events.Where(x => x.Role == CaptureRole.Body)
         .SelectMany(x => ScenarioTextProcessor.Split(x.Text, new()).Select(part => (Event: x, Part: part)))
         .Select((x, index) => new CaptureTextItem(index + 1, 1, x.Event.Sequence, x.Event.ReceivedAt, x.Event.Text,
             x.Part.Start, x.Part.Length, null, null, x.Part.Kind, null, false, false, false)).ToArray();
 
-    /// <summary>Distinct or repeated names pair with their own bodies even when all receive windows overlap.</summary>
+    /// <summary>照合窓が重なっても、異なる名前や別々に受信した同名を、それぞれの本文に割り当てることを確認する。</summary>
     [Theory]
     [InlineData(2000, -20, false)]
     [InlineData(2000, 20, false)]
@@ -270,7 +270,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(expected, items.Select(item => result[item.Id]));
     }
 
-    /// <summary>A unique explicit dialogue wins over unclassified prose; duplicate copies and blank input do not veto it.</summary>
+    /// <summary>未判定の前置き、同名の重複、空白の名前があっても、唯一の明示セリフに名前を割り当てることを確認する。</summary>
     [Fact]
     public void MatchKeepsOnlyOneNameForTheOnlyExplicitDialogue()
     {
@@ -289,7 +289,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(new string?[] { null, "花", "海" }, items.Select(item => result[item.Id]));
     }
 
-    /// <summary>Names with no clearly closer target, competing names, and indivisible multi-dialogue originals do not produce guesses.</summary>
+    /// <summary>時刻差が拮抗する、名前が矛盾する、原文内のセリフを一つに絞れない場合に名前を推測しないことを確認する。</summary>
     [Theory]
     [InlineData("「甲」", "「乙」", 150, null, null)]
     [InlineData("「甲」", "「乙」", 100, null, null)]
@@ -306,7 +306,7 @@ public sealed class ScenarioCaptureTests : IDisposable
             Receive(1, first, time: time),
             Receive(2, "花", CaptureRole.Name, time.AddMilliseconds(nameOffset))
         };
-        // Put each alternative in the same receive window so rejection depends on the evidence, not on expiry.
+        // 窓外で除外された結果と区別できるよう、競合候補はすべて同じ照合窓に入れる。
         if (second is not null)
             events.Add(Receive(3, second, time: time.AddMilliseconds(300)));
         if (competingName is not null)
@@ -317,7 +317,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.All(items.Skip(1), item => Assert.Null(result[item.Id]));
     }
 
-    /// <summary>A name's clear ownership is insufficient when the body's alternative name is almost as close.</summary>
+    /// <summary>名前から本文への対応が明確でも、本文から見て別の名前と距離が拮抗すれば未確定になることを確認する。</summary>
     [Theory]
     [InlineData(210, null)]
     [InlineData(260, "花")]
@@ -336,7 +336,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(new[] { firstSpeaker, "海" }, items.Select(item => result[item.Id]));
     }
 
-    /// <summary>Separate SQLite resolver batches keep each nearby name for its own body, including around a missing name.</summary>
+    /// <summary>SQLiteで本文ごとに別バッチで確定しても、名前が欠けた本文の前後で割当がずれないことを確認する。</summary>
     [Theory]
     [InlineData(2000, -20, "海")]
     [InlineData(2000, 20, "海")]
@@ -356,7 +356,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         string?[] expected = twoBodies ? ["花", middle] : ["花", middle, "凛"];
         var events = SpeakerRun(time, interval, nameOffset, expected);
         var next = 0;
-        // Model the ordinary resolver by sending only one ready body sequence per call.
+        // 通常の確定処理を再現し、呼び出しごとに確定待ちが終わった本文の連番を一つだけ渡す。
         foreach (var body in events.Where(x => x.Role == CaptureRole.Body))
         {
             var now = body.ReceivedAt.AddSeconds(2);
@@ -367,7 +367,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(expected, (await _store.GetCaptureItemsAsync(session)).Select(x => x.Speaker));
     }
 
-    /// <summary>The resolver uses both seconds of history for competitors, not just bodies in the pending batch.</summary>
+    /// <summary>確定対象のバッチ外でも、受信時刻が2秒以内の過去の本文は競合候補に含めることを確認する。</summary>
     [Theory]
     [InlineData(50, null)]
     [InlineData(150, "花")]
@@ -383,7 +383,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(new[] { null, expected }, (await _store.GetCaptureItemsAsync(session)).Select(x => x.Speaker));
     }
 
-    /// <summary>SQLite resolution and selected reapply isolate capture rounds and sources and preserve manual names and manual null.</summary>
+    /// <summary>SQLite上の通常照合と選択再適用で取得回・プロセスをまたがず、手動話者と手動の未確定を保持することを確認する。</summary>
     [Fact]
     public async Task SpeakerResolutionAndReapplyRespectProcessSessionAndManualValues()
     {
@@ -404,7 +404,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         await _store.ReapplyCaptureRulesAsync(session, [dialogue.Id], rules);
         Assert.All(await _store.GetCaptureItemsAsync(session), x => Assert.Null(x.Speaker));
 
-        // Give each protected body a plausible name of its own (including the narration).
+        // 手動指定する本文と地の文にも、時刻上は対応し得る名前を用意する。
         await _store.AppendCaptureAsync(session, Receive(3, "花", CaptureRole.Name, time.AddMilliseconds(20)), rules);
         await _store.AppendCaptureAsync(session, Receive(10, " 花 ", CaptureRole.Name, time.AddMilliseconds(-20)), rules);
         await _store.AppendCaptureAsync(session, Receive(11, " \r\n ", CaptureRole.Name, time), rules);
@@ -935,7 +935,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Empty(manager.Snapshot.Candidates);
     }
 
-    /// <summary>Preview and SQLite both assign the name to the only explicit dialogue, not its unclassified surroundings.</summary>
+    /// <summary>プレビューとSQLiteの両方で、前後の未判定範囲ではなく唯一の明示セリフに名前を割り当てることを確認する。</summary>
     // @test-value v2
     // kind = "invariant"
     // claim = "テスト結果は現在の用途・分割・固定分類を再計算し、名前登録なしで正式記録と同じ話者・本文・TXTを生成する"

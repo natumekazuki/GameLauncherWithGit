@@ -7,7 +7,7 @@ namespace GameLauncherWithGit.Application.Services;
 public static class ScenarioTextProcessor
 {
     private static readonly TimeSpan SpeakerWindow = TimeSpan.FromSeconds(1);
-    // Preserve ambiguous near-ties while allowing a close pair in the middle of a fast run.
+    // 速送り中でも明確に近い組は採用し、距離差が小さい組は未確定にする。
     private static readonly TimeSpan SpeakerSeparation = TimeSpan.FromMilliseconds(100);
     internal static readonly TimeSpan SpeakerResolutionDelay = SpeakerWindow + SpeakerWindow;
 
@@ -50,14 +50,14 @@ public static class ScenarioTextProcessor
         }
     }
 
-    /// <summary>Finds automatic speaker updates for a single capture round, without crossing process boundaries.</summary>
-    /// <remarks>Supply each item's original event and neighboring events even if some items will not be updated.</remarks>
+    /// <summary>同じ取得回・プロセス内の受信から、話者の自動更新値を求める。</summary>
+    /// <remarks>更新対象外の項目も比較できるよう、各項目の原文イベントとその前後のイベントを渡す。</remarks>
     public static Dictionary<long, string?> MatchSpeakers(IReadOnlyList<CaptureReceived> events,
         IReadOnlyList<CaptureTextItem> items, DateTimeOffset now)
     {
         var result = new Dictionary<long, string?>();
         var candidates = items.Where(x => x.Kind is CaptureKind.Dialogue or null).ToLookup(x => x.Sequence);
-        // Associate each original with its source process before comparing receive times.
+        // 受信時刻を比較する前に、各原文を取得元のプロセスに対応付ける。
         foreach (var process in events.GroupBy(x => x.Source.ProcessId))
         {
             var bodies = process.Where(x => x.Role == CaptureRole.Body && candidates.Contains(x.Sequence))
@@ -66,10 +66,10 @@ public static class ScenarioTextProcessor
                 .OrderBy(x => x.ReceivedAt);
             CompareSpeakerCandidates(bodies, names);
 
-            // Wait until both sides of any possible name's own search window are observable.
+            // 候補になる名前の前後にある本文まで確認できる時刻を待つ。
             foreach (var body in bodies.Where(x => now - x.ReceivedAt >= SpeakerResolutionDelay))
             {
-                // Clear obsolete automatic values on non-target segments as well; manual values stay untouched.
+                // 照合対象外になった範囲の古い自動話者も解除する。手動話者は変更しない。
                 foreach (var item in body.Items.Where(x => !x.ManualSpeaker))
                     result[item.Id] = item.Id == body.Target?.Id ? body.Match : null;
             }
@@ -77,11 +77,11 @@ public static class ScenarioTextProcessor
         return result;
     }
 
-    /// <summary>Assigns each name event to at most one clearly closest original and records competing evidence.</summary>
+    /// <summary>名前に最も近い原文が次点と十分離れている場合だけ対応付け、他の候補までの距離も記録する。</summary>
     private static void CompareSpeakerCandidates(SpeakerBody[] bodies, IEnumerable<CaptureReceived> names)
     {
         var start = 0;
-        // The left edge moves forward as name times advance, so only nearby originals are compared.
+        // 名前の受信時刻に合わせて窓の左端を進め、近い原文だけを比較する。
         foreach (var received in names)
         {
             while (start < bodies.Length && received.ReceivedAt - bodies[start].ReceivedAt > SpeakerWindow)
@@ -91,49 +91,49 @@ public static class ScenarioTextProcessor
             var owner = -1;
             var best = TimeSpan.MaxValue;
             var next = TimeSpan.MaxValue;
-            // Ambiguous originals and manually assigned bodies still compete for their own name events.
+            // 割当先が曖昧な原文や手動話者がある原文も、名前を別の原文へ誤割当しないよう比較に残す。
             for (; end < bodies.Length && bodies[end].ReceivedAt - received.ReceivedAt <= SpeakerWindow; end++)
             {
                 var distance = (received.ReceivedAt - bodies[end].ReceivedAt).Duration();
                 if (distance < best)
                 {
-                    // Retain the displaced closest body as the next closest competitor.
+                    // それまでの最短距離を次点として残す。
                     next = best;
                     best = distance;
                     owner = end;
                 }
                 else if (distance < next)
                 {
-                    // A tie is a competitor too; do not break it using input order.
+                    // 同距離の原文も次点に含め、入力順では決めない。
                     next = distance;
                 }
             }
             if (next - best <= SpeakerSeparation)
             {
-                // No clear owner: the name may block an assignment, but cannot supply one.
+                // 対応先が明確でない名前は割り当てず、他の名前との競合判定にだけ残す。
                 owner = -1;
             }
 
             var name = received.Text.Trim();
-            // Check the reverse direction against other names, including malformed nonblank input.
+            // 本文から名前への距離も比較できるよう、空白以外の不正な名前も競合判定に含める。
             for (var index = start; index < end; index++)
             {
                 var body = bodies[index];
                 if (index == owner)
                 {
-                    // Only copies with the same clear owner can agree as one name.
+                    // 同じ原文への対応が明確な受信だけを、同名の重複として扱える。
                     body.AddOwnedName(name, best);
                 }
                 else
                 {
-                    // This name is not available to this body, but may be too close to its own name.
+                    // この原文には割り当てられないが、対応付いた名前との距離差が小さければ競合する。
                     body.AddRival((received.ReceivedAt - body.ReceivedAt).Duration());
                 }
             }
         }
     }
 
-    /// <summary>One time candidate per received original, even when its segments do not allow a unique update target.</summary>
+    /// <summary>更新対象の範囲を一つに絞れない場合も、受信原文ごとに一つの時刻候補を保持する。</summary>
     private sealed class SpeakerBody
     {
         private string? _name;
@@ -141,7 +141,7 @@ public static class ScenarioTextProcessor
         private TimeSpan _owned = TimeSpan.MaxValue;
         private TimeSpan _rival = TimeSpan.MaxValue;
 
-        /// <summary>Prefers a sole explicit dialogue, falling back to a sole unclassified segment only without dialogue.</summary>
+        /// <summary>明示セリフが1件ならそれを選び、明示セリフがなければ未判定範囲が1件のときだけ選ぶ。</summary>
         public SpeakerBody(CaptureReceived received, IEnumerable<CaptureTextItem> items)
         {
             ReceivedAt = received.ReceivedAt;
@@ -155,12 +155,12 @@ public static class ScenarioTextProcessor
         public CaptureTextItem? Target { get; }
         public string? Match => !_conflict && _rival - _owned > SpeakerSeparation ? _name : null;
 
-        /// <summary>Combines only identical, single-line names that clearly belong to this original.</summary>
+        /// <summary>この原文に明確に対応付いた、同じ1行の名前だけをまとめる。</summary>
         public void AddOwnedName(string name, TimeSpan distance)
         {
             if (name.IndexOfAny(['\r', '\n']) >= 0 || (_name is not null && _name != name))
             {
-                // Different names or multiple lines for the same body cannot be resolved by timing alone.
+                // 同じ原文に異なる名前や複数行の名前が対応する場合、時刻だけでは決めない。
                 _conflict = true;
                 return;
             }
@@ -168,17 +168,17 @@ public static class ScenarioTextProcessor
             _name = name;
             if (distance < _owned)
             {
-                // The nearest copy is the distance that the reverse check must beat.
+                // 同名の重複のうち、原文から最も近い受信の距離を競合との比較に使う。
                 _owned = distance;
             }
         }
 
-        /// <summary>Keeps the closest non-owned name regardless of its text.</summary>
+        /// <summary>この原文に対応付かなかった名前のうち、文面を問わず最短距離を保持する。</summary>
         public void AddRival(TimeSpan distance)
         {
             if (distance < _rival)
             {
-                // A non-owned duplicate is also a competitor, not an independently usable copy.
+                // 同名でも、この原文に対応付かなかった受信はまとめず、競合に含める。
                 _rival = distance;
             }
         }
