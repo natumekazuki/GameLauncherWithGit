@@ -13,10 +13,7 @@
 - Visual Studio の発行プロファイルや `dotnet publish` で `WindowsPackageType=MSIX` を使うと、配布用パッケージ経路になる。
 
 ## 3. このリポジトリの運用ルール
-- ローカル実行（非インストール）:
-  - `pwsh -File scripts/run-local-unpackaged.ps1`
-- ローカル確認用ビルド（GUI起動なし）:
-  - `pwsh -File scripts/run-local-unpackaged.ps1 -BuildOnly`
+- ローカル実行（非インストール）とGUIを起動しないビルドは、[Windows 開発環境](../../README.md#windows-開発環境)と[隔離したUI確認](../../README.md#windows-での-ui-確認)に従う。
 - MSIX 発行（配布用）:
   - `pwsh -File scripts/publish-windows-msix.ps1`
 
@@ -179,7 +176,7 @@ Add-AppxPackage -Path $msix -ForceApplicationShutdown
 - SignTool（MSIX 署名/検証）: https://learn.microsoft.com/windows/msix/package/sign-app-package-using-signtool
 
 ## 7. バージョン更新チェックリスト
-アプリバージョンを更新するときは、以下を必ず同時に確認する。
+正式版・プレビューの公開条件は[開発・リリース運用](../../README.md#開発リリース運用)に従う。アプリバージョンを更新するときは、以下を必ず同時に確認する。
 
 1. `src/GameLauncherWithGit/GameLauncherWithGit.csproj`
    - `<ApplicationDisplayVersion>` を更新する（例: `1.1.3`）。
@@ -193,6 +190,6 @@ rg -n "ApplicationDisplayVersion|ApplicationVersion" src/GameLauncherWithGit/Gam
 rg -n "<Identity .*Version=" src/GameLauncherWithGit/Platforms/Windows/Package.appxmanifest
 ```
 4. リリース前確認
-   - `dotnet build src/GameLauncherWithGit/GameLauncherWithGit.csproj -f net9.0-windows10.0.19041.0 -v minimal`
+   - [Windows 開発環境](../../README.md#windows-開発環境)の前提とネイティブ部品を用意し、公開対象コミットで Windows ビルドを確認する。
    - 必要に応じて `scripts/publish-windows-msix.ps1` で生成した MSIX のインストール確認を行う。
    - MSIXを配布する場合は、パッケージ内のIdentity（名前・発行者・番号・architecture）、署名、Lunaの32/64bit部品とライセンスの同梱を確認する。対応ソース一式も添付する。インストール・実ゲーム等の検証結果と未確認範囲は、対象コミットと配布物を示して公開判断時の確認記録に残す。

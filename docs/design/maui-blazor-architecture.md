@@ -2,7 +2,7 @@
 
 更新日: 2026-02-25
 対象: Windows 11 / .NET 9 / .NET MAUI Blazor Hybrid
-関連: `docs/design/resume-roadmap.md`（中断後の再開用メモ）
+利用開始は [README](../../README.md) を参照する。[MVP 要件](../要件定義.md)と[再開ロードマップ](resume-roadmap.md)は当時の設計・作業記録であり、現在の操作手順や未完了課題の一覧ではない。
 
 ## 1. 目的
 - `docs/要件定義.md` のMVP要件を、MAUI Blazor Hybrid で実装可能な構成に落とし込む。
@@ -60,6 +60,7 @@ flowchart LR
   - 失敗分類とリトライポリシー適用（指数バックオフ再試行、通知抑制、復旧通知）
   - pull は追跡設定（`branch.<name>.remote` / `branch.<name>.merge`）の有効値（`git config --get`）から組み立て、remote/branch を個別の引数として実行する
   - 両方0で処理する既存同期の push は `git push` 既定解決（`branch.<name>.pushRemote` / `remote.pushDefault` 等）を使う。間隔を設定した同期は現在のブランチの送信先を一つに特定し、他のrefを更新しない非強制の送信だけを実行する。保留・再試行の時刻を別ブランチや別の送信先に引き継がない
+  - 間隔を設定した同期で送信先を一つに特定できない場合は、送信せず理由を通知する。ブランチを切り替えても元の未送信コミットは消えず、その枝へ戻ったときに再確認する
   - 間隔を設定した送信の受領確認と、Homeが表示するローカルの追跡状態は別。確認済み送信と同じURL・宛先ブランチを追跡する場合にだけ、その追跡refを一度取得する。取得失敗で送信結果を変更したり再送したりしない
   - `branch/config` 取得の「キー未設定（exit=1 かつ出力空）」時は upstream 未設定として pull をスキップする（それ以外の取得失敗は同期エラー）。push の判断は pull の追跡先と区別する
   - 同期結果（成功/失敗/停止）をリポジトリ単位の履歴ストアへ記録
@@ -128,6 +129,9 @@ flowchart LR
   - カード表示向けにリポジトリ単位で直近N件を取得
 
 ## 5. 同期フロー
+
+以下は自動コミット・自動プッシュの追加間隔が両方0の基本経路である。どちらかが正の場合は[コンポーネント責務](#4-コンポーネント責務)の `SyncOrchestrator` に示すように、コミットと送信の期限を別々に扱う。
+
 ```mermaid
 sequenceDiagram
     participant W as Watcher
@@ -172,13 +176,15 @@ sequenceDiagram
     alt セーブリンク準備失敗
         L-->>UI: 起動中止 + 失敗理由表示
     else セーブリンク準備成功
-    L->>G: 関連Repoごとに fetch
+    opt 関連リポジトリを設定済み
+    L->>G: 関連リポジトリを fetch
     L->>G: remote ahead判定
     alt remote aheadでない
         L->>G: add/commit(差分時のみ)
     end
     L->>G: pull --rebase --autostash
-    alt 全Repo成功
+    end
+    alt 起動前処理成功
         L->>P: exe起動
         L-->>UI: 起動成功
     else 1件でも失敗
@@ -195,10 +201,10 @@ sequenceDiagram
   - `ErrorPaused`: 競合などで自動同期停止
 - ゲームカード状態
   - `Unknown`, `Syncing`, `Synced`, `Error`
-- Git 可視化状態（カード枠/背景色）
+- Git 可視化状態（作品詳細）
   - `NotConfigured`, `Unknown`, `Clean`, `Dirty`, `Ahead`, `Behind`, `Diverged`, `Error`
 - ゲーム設定モデル
-  - `ExecutablePath`: 実行ファイルパス（必須）
+  - `ExecutablePath`: 実行ファイルパス（登録時は任意、起動時は必須）
   - `ThumbnailPath`: 生成済みサムネイル画像パス（任意）
   - `RelatedRepositoryPath`: 関連リポジトリフォルダ（任意、単一）
 - セーブリンク設定モデル（ゲームごと複数）
@@ -226,27 +232,23 @@ sequenceDiagram
 | SaveLinkService | Scoped | 画面操作/起動前処理からセーブリンク管理を扱うため |
 
 ## 9. 永続化
-- 保存先: `FileSystem.AppDataDirectory`
+- 通常の保存先: `FileSystem.AppDataDirectory`。開発・検証時に切り替える手順は[隔離したUI確認](../../README.md#windows-での-ui-確認)を参照する。
 - 保存対象
   - `game-library.db`: ゲーム設定（タイトル、実行ファイル、関連リポジトリ、サムネイルパス、状態、最終プレイ日時）
     - `GameSaveLinks` テーブル: ゲームごとのセーブリンク定義（`LocalPath`、`TargetPath`、`EnsureOnLaunch`、`OrderNo`）
     - `RepositorySyncHistory` テーブル: リポジトリ単位の同期履歴（最新50件/リポジトリ）
+    - シナリオの本文・編集・区間などは[シナリオ抽出設計](scenario-extraction.md#保存と登録削除)を参照
   - `settings.json`: 同期/通知/ログ/表示設定（自動コミット・自動プッシュの間隔分、デバウンス秒、再試行初期秒、再試行最大秒、通知抑制秒、ログ保持日数、ログ最大サイズMB、カードサイズ%、カードタイトル表示、カード同期ステータス表示、ウインドウ幅、ウインドウ高さ）
   - `logs/app-events.jsonl`: 構造化エラーログ（MonochromeMemory.Log）
   - `logs/app-events-*.jsonl`: ローテーション済みログ
   - `thumbnails/*.png`: 変換済みサムネイル
+  - `scenario-images/`: [シナリオ画像](scenario-extraction.md#手動スクリーンショットと分析用zip)
+  - `scenario-mcp.json`: [MCPを設定した場合の待受設定と秘密鍵](scenario-mcp.md#設定と寿命)
 - 資産
   - `Resources/AppIcon/appicon.svg` + `appiconfg.svg`: アプリ本体アイコン（ゲームパッドモチーフ）
   - `Resources/TrayIcon/tray-idle.ico`: 待機状態トレイアイコン
   - `Resources/TrayIcon/tray-syncing.ico`: 同期中トレイアイコン
   - `Resources/TrayIcon/tray-error.ico`: エラー停止トレイアイコン
-- バージョン更新時の更新対象
-  - `src/GameLauncherWithGit/GameLauncherWithGit.csproj`
-    - `ApplicationDisplayVersion`
-    - `ApplicationVersion`
-  - `src/GameLauncherWithGit/Platforms/Windows/Package.appxmanifest`
-    - `Identity Version`（`X.Y.Z.0` 形式）
-  - 運用詳細は `docs/design/windows-msix-keyvault-signing.md` の「7. バージョン更新チェックリスト」を参照
 
 ## 10. エラーハンドリング方針
 - 競合（rebase conflict）
@@ -345,13 +347,4 @@ sequenceDiagram
   - なし（MVP定義範囲）
 
 ## 13. Windows 配布モデル（Unpackaged / MSIX）
-- 開発時（ローカル実行）は Unpackaged を採用する。
-  - `WindowsPackageType=None`
-  - コマンド: `pwsh -File scripts/run-local-unpackaged.ps1`
-- 配布時のみ MSIX を採用する。
-  - コマンド: `pwsh -File scripts/publish-windows-msix.ps1`
-- 「ローカルでアプリがインストールされる」主因は、MSIX 発行/実行経路を使っていること。
-  - `dotnet publish` で `WindowsPackageType=MSIX` を使った場合
-  - Visual Studio 側でパッケージ配布用プロファイルを利用した場合
-
-詳細手順は `docs/design/windows-msix-keyvault-signing.md` を参照。
+開発時のローカル実行は Unpackaged、配布時は MSIX を使用する。準備と実行は[Windows 開発環境](../../README.md#windows-開発環境)、署名・サイドロード用の番号と配布前確認は[Windows 配布運用](windows-msix-keyvault-signing.md)を参照する。
