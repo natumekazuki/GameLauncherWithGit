@@ -199,6 +199,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.NotEqual(session, Assert.Single(await _store.GetCaptureSessionsAsync(newProfile.Id)).Id);
     }
 
+    /// <summary>Waits for late names and rejects competing bodies, invalid name input, and conflicting sources.</summary>
     // @test-value v2
     // kind = "invariant"
     // claim = "登録なしで名前取得元の単一行を使い、後着を待ち、空・複数行・曖昧な対応を確定しない"
@@ -218,13 +219,217 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Empty(ScenarioTextProcessor.MatchSpeakers(events, [item], time.AddMilliseconds(500)));
         Assert.Equal("美咲", ScenarioTextProcessor.MatchSpeakers(events, [item], time.AddSeconds(3))[1]);
         var second = item with { Id = 2, Sequence = 3, ReceivedAt = time.AddMilliseconds(700) };
-        var ambiguous = ScenarioTextProcessor.MatchSpeakers(events, [item, second], time.AddSeconds(3));
+        var ambiguous = ScenarioTextProcessor.MatchSpeakers(
+            [.. events, Receive(second.Sequence, second.Text, time: second.ReceivedAt)], [item, second], time.AddSeconds(3));
         Assert.Equal(new long[] { 1, 2 }, ambiguous.Keys.Order());
         Assert.All(ambiguous.Values, value => Assert.Null(value));
         foreach (var text in new[] { " ", "美咲\n寿季", "美咲\r寿季" })
             Assert.Null(ScenarioTextProcessor.MatchSpeakers([events[0], events[1] with { Text = text }], [item], time.AddSeconds(3))[1]);
         Assert.Null(ScenarioTextProcessor.MatchSpeakers([events[0], events[1] with { Role = CaptureRole.None }], [item], time.AddSeconds(3))[1]);
         Assert.Null(ScenarioTextProcessor.MatchSpeakers([.. events, events[1] with { Sequence = 3, Text = "寿季" }], [item], time.AddSeconds(3))[1]);
+    }
+
+    /// <summary>Creates a deterministic run with names received on either side of their own body, or a missing name.</summary>
+    private static CaptureReceived[] SpeakerRun(DateTimeOffset start, int interval, int nameOffset, string?[] names) =>
+        names.SelectMany((name, index) => new[]
+            {
+                (Time: start.AddMilliseconds(index * interval), Text: "「発言」", Role: CaptureRole.Body),
+                (Time: start.AddMilliseconds(index * interval + nameOffset), Text: name, Role: CaptureRole.Name)
+            })
+            .Where(x => x.Text is not null)
+            .OrderBy(x => x.Time)
+            .Select((x, index) => Receive(index + 1, x.Text!, x.Role, x.Time)).ToArray();
+
+    /// <summary>Uses the production splitter to construct the managed matcher input for one synthetic capture session.</summary>
+    private static CaptureTextItem[] SpeakerItems(CaptureReceived[] events) => events.Where(x => x.Role == CaptureRole.Body)
+        .SelectMany(x => ScenarioTextProcessor.Split(x.Text, new()).Select(part => (Event: x, Part: part)))
+        .Select((x, index) => new CaptureTextItem(index + 1, 1, x.Event.Sequence, x.Event.ReceivedAt, x.Event.Text,
+            x.Part.Start, x.Part.Length, null, null, x.Part.Kind, null, false, false, false)).ToArray();
+
+    /// <summary>Distinct or repeated names pair with their own bodies even when all receive windows overlap.</summary>
+    [Theory]
+    [InlineData(2000, -20, false)]
+    [InlineData(2000, 20, false)]
+    [InlineData(600, -20, false)]
+    [InlineData(600, 20, false)]
+    [InlineData(300, -20, false)]
+    [InlineData(300, 20, false)]
+    [InlineData(2000, -20, true)]
+    [InlineData(2000, 20, true)]
+    [InlineData(600, -20, true)]
+    [InlineData(600, 20, true)]
+    [InlineData(300, -20, true)]
+    [InlineData(300, 20, true)]
+    public void MatchPairsFastNamesBeforeAndAfterWithoutGlobalDeduplication(int interval, int nameOffset, bool sameName)
+    {
+        var time = DateTimeOffset.UnixEpoch;
+        string?[] expected = sameName ? ["花", "花"] : ["花", "海", "凛"];
+        var events = SpeakerRun(time, interval, nameOffset, expected);
+        var items = SpeakerItems(events);
+        var result = ScenarioTextProcessor.MatchSpeakers(events.Reverse().ToArray(), items, time.AddSeconds(10));
+        Assert.Equal(expected, items.Select(item => result[item.Id]));
+    }
+
+    /// <summary>A unique explicit dialogue wins over unclassified prose; duplicate copies and blank input do not veto it.</summary>
+    [Fact]
+    public void MatchKeepsOnlyOneNameForTheOnlyExplicitDialogue()
+    {
+        var time = DateTimeOffset.UnixEpoch;
+        CaptureReceived[] events =
+        [
+            Receive(1, " 花 ", CaptureRole.Name, time.AddMilliseconds(-20)),
+            Receive(2, "前置き「発言」", time: time),
+            Receive(3, " \r\n ", CaptureRole.Name, time.AddMilliseconds(5)),
+            Receive(4, "花", CaptureRole.Name, time.AddMilliseconds(20)),
+            Receive(5, " 海 ", CaptureRole.Name, time.AddSeconds(2.8)),
+            Receive(6, "未判定の本文", time: time.AddSeconds(3))
+        ];
+        var items = SpeakerItems(events);
+        var result = ScenarioTextProcessor.MatchSpeakers(events, items, time.AddSeconds(6));
+        Assert.Equal(new string?[] { null, "花", "海" }, items.Select(item => result[item.Id]));
+    }
+
+    /// <summary>Names with no clearly closer target, competing names, and indivisible multi-dialogue originals do not produce guesses.</summary>
+    [Theory]
+    [InlineData("「甲」", "「乙」", 150, null, null)]
+    [InlineData("「甲」", "「乙」", 100, null, null)]
+    [InlineData("「甲」", "「乙」", 99, null, "花")]
+    [InlineData("「甲」", null, 20, "海", null)]
+    [InlineData("「甲」", null, 20, "花\r\n海", null)]
+    [InlineData("「甲」「丙」", "「乙」", 20, null, null)]
+    public void MatchDoesNotGuessWhenEvidenceIsAmbiguous(string first, string? second, int nameOffset,
+        string? competingName, string? speaker)
+    {
+        var time = DateTimeOffset.UnixEpoch;
+        var events = new List<CaptureReceived>
+        {
+            Receive(1, first, time: time),
+            Receive(2, "花", CaptureRole.Name, time.AddMilliseconds(nameOffset))
+        };
+        // Put each alternative in the same receive window so rejection depends on the evidence, not on expiry.
+        if (second is not null)
+            events.Add(Receive(3, second, time: time.AddMilliseconds(300)));
+        if (competingName is not null)
+            events.Add(Receive(4, competingName, CaptureRole.Name, time.AddMilliseconds(200)));
+        var items = SpeakerItems(events.ToArray());
+        var result = ScenarioTextProcessor.MatchSpeakers(events, items, time.AddSeconds(3));
+        Assert.Equal(speaker, result[items[0].Id]);
+        Assert.All(items.Skip(1), item => Assert.Null(result[item.Id]));
+    }
+
+    /// <summary>A name's clear ownership is insufficient when the body's alternative name is almost as close.</summary>
+    [Theory]
+    [InlineData(210, null)]
+    [InlineData(260, "花")]
+    public void MatchRequiresSeparationInBothDirections(int rivalOffset, string? firstSpeaker)
+    {
+        var time = DateTimeOffset.UnixEpoch;
+        CaptureReceived[] events =
+        [
+            Receive(1, "花", CaptureRole.Name, time.AddMilliseconds(-140)),
+            Receive(2, "「甲」", time: time),
+            Receive(3, "海", CaptureRole.Name, time.AddMilliseconds(rivalOffset)),
+            Receive(4, "「乙」", time: time.AddMilliseconds(300))
+        ];
+        var items = SpeakerItems(events);
+        var result = ScenarioTextProcessor.MatchSpeakers(events, items, time.AddSeconds(3));
+        Assert.Equal(new[] { firstSpeaker, "海" }, items.Select(item => result[item.Id]));
+    }
+
+    /// <summary>Separate SQLite resolver batches keep each nearby name for its own body, including around a missing name.</summary>
+    [Theory]
+    [InlineData(2000, -20, "海")]
+    [InlineData(2000, 20, "海")]
+    [InlineData(600, -20, "海")]
+    [InlineData(600, 20, "海")]
+    [InlineData(300, -20, "海")]
+    [InlineData(300, 20, "海")]
+    [InlineData(300, -20, null)]
+    [InlineData(300, 20, null)]
+    [InlineData(300, -20, "花", true)]
+    [InlineData(300, 20, "花", true)]
+    public async Task SpeakerResolutionDoesNotShiftOrReuseNamesAcrossBatches(int interval, int nameOffset, string? middle,
+        bool twoBodies = false)
+    {
+        var (_, session) = await StartAsync();
+        var time = DateTimeOffset.UnixEpoch;
+        string?[] expected = twoBodies ? ["花", middle] : ["花", middle, "凛"];
+        var events = SpeakerRun(time, interval, nameOffset, expected);
+        var next = 0;
+        // Model the ordinary resolver by sending only one ready body sequence per call.
+        foreach (var body in events.Where(x => x.Role == CaptureRole.Body))
+        {
+            var now = body.ReceivedAt.AddSeconds(2);
+            while (next < events.Length && events[next].ReceivedAt <= now)
+                Assert.True(await _store.AppendCaptureAsync(session, events[next++], new()));
+            await _store.ResolveCaptureSpeakersAsync(session, body.ReceivedAt, now, [body.Sequence]);
+        }
+        Assert.Equal(expected, (await _store.GetCaptureItemsAsync(session)).Select(x => x.Speaker));
+    }
+
+    /// <summary>The resolver uses both seconds of history for competitors, not just bodies in the pending batch.</summary>
+    [Theory]
+    [InlineData(50, null)]
+    [InlineData(150, "花")]
+    public async Task SpeakerResolutionKeepsNearTiesUndecidedUsingEarlierBody(int otherBodyDistance, string? expected)
+    {
+        var (_, session) = await StartAsync();
+        var time = DateTimeOffset.UnixEpoch;
+        var nameTime = time.AddMilliseconds(-800);
+        await _store.AppendCaptureAsync(session, Receive(1, "「先の本文」", time: nameTime.AddMilliseconds(-800 - otherBodyDistance)), new());
+        await _store.AppendCaptureAsync(session, Receive(2, "花", CaptureRole.Name, nameTime), new());
+        await _store.AppendCaptureAsync(session, Receive(3, "「今回の本文」", time: time), new());
+        await _store.ResolveCaptureSpeakersAsync(session, time, time.AddSeconds(2), [3]);
+        Assert.Equal(new[] { null, expected }, (await _store.GetCaptureItemsAsync(session)).Select(x => x.Speaker));
+    }
+
+    /// <summary>SQLite resolution and selected reapply isolate capture rounds and sources and preserve manual names and manual null.</summary>
+    [Fact]
+    public async Task SpeakerResolutionAndReapplyRespectProcessSessionAndManualValues()
+    {
+        var (profile, session) = await StartAsync();
+        var laterSession = await _store.BeginCaptureSessionAsync(profile.Id);
+        await _store.UpsertAsync(new("other", "他の作品", "other.exe", null, null, null, GameCardStatus.Unknown));
+        var otherProfile = await _store.GetOrCreateCaptureProfileAsync("other");
+        var otherSession = await _store.BeginCaptureSessionAsync(otherProfile.Id);
+        var time = DateTimeOffset.UnixEpoch;
+        var rules = new CaptureRules();
+        await _store.AppendCaptureAsync(session, Receive(1, "前置き「発言」", time: time), rules);
+        await _store.AppendCaptureAsync(session, Receive(2, "別プロセス", CaptureRole.Name, time) with
+            { Source = Source with { ProcessId = Source.ProcessId + 1 } }, rules);
+        await _store.AppendCaptureAsync(laterSession, Receive(2, "別取得回", CaptureRole.Name, time), rules);
+        await _store.AppendCaptureAsync(otherSession, Receive(2, "別作品", CaptureRole.Name, time), rules);
+        var before = await _store.GetCaptureItemsAsync(session);
+        var dialogue = Assert.Single(before, x => x.Kind == CaptureKind.Dialogue);
+        await _store.ReapplyCaptureRulesAsync(session, [dialogue.Id], rules);
+        Assert.All(await _store.GetCaptureItemsAsync(session), x => Assert.Null(x.Speaker));
+
+        // Give each protected body a plausible name of its own (including the narration).
+        await _store.AppendCaptureAsync(session, Receive(3, "花", CaptureRole.Name, time.AddMilliseconds(20)), rules);
+        await _store.AppendCaptureAsync(session, Receive(10, " 花 ", CaptureRole.Name, time.AddMilliseconds(-20)), rules);
+        await _store.AppendCaptureAsync(session, Receive(11, " \r\n ", CaptureRole.Name, time), rules);
+        var later = time.AddSeconds(3);
+        foreach (var received in SpeakerRun(later, 300, 20, ["上書きしない", "未設定を埋めない"]))
+            await _store.AppendCaptureAsync(session, received with { Sequence = received.Sequence + 3 }, rules);
+        var narration = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Narration);
+        await _store.AppendCaptureAsync(session, Receive(8, "地の文", time: later.AddSeconds(3)) with { LabelId = narration.Id }, rules);
+        await _store.AppendCaptureAsync(session, Receive(9, "地の文に付けない", CaptureRole.Name, later.AddSeconds(3)), rules);
+
+        var items = await _store.GetCaptureItemsAsync(session);
+        var edited = items.Where(x => x.Sequence is 4 or 6).ToArray();
+        await _store.SetCaptureSpeakerAsync(session, edited[0].Id, "手動名");
+        await _store.SetCaptureSpeakerAsync(session, edited[1].Id, null);
+        await _store.ResolveCaptureSpeakersAsync(session, time, time.AddSeconds(10));
+        Assert.Equal(new string?[] { null, "花", "手動名", null, null },
+            (await _store.GetCaptureItemsAsync(session)).Select(x => x.Speaker));
+
+        await _store.AppendCaptureAsync(session, Receive(12, "矛盾", CaptureRole.Name, time.AddMilliseconds(50)), rules);
+        await _store.ReapplyCaptureRulesAsync(session, edited.Select(x => x.Id).ToArray(), rules);
+        var after = await _store.GetCaptureItemsAsync(session);
+        Assert.Equal(new string?[] { null, "花", "手動名", null, null }, after.Select(x => x.Speaker));
+        Assert.All(after.Where(x => edited.Any(beforeEdit => beforeEdit.Id == x.Id)), x => Assert.True(x.ManualSpeaker));
+        await _store.ReapplyCaptureRulesAsync(session, [dialogue.Id], rules);
+        Assert.Null((await _store.GetCaptureItemsAsync(session)).Single(x => x.Id == dialogue.Id).Speaker);
     }
 
     // @test-value v2
@@ -730,6 +935,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Empty(manager.Snapshot.Candidates);
     }
 
+    /// <summary>Preview and SQLite both assign the name to the only explicit dialogue, not its unclassified surroundings.</summary>
     // @test-value v2
     // kind = "invariant"
     // claim = "テスト結果は現在の用途・分割・固定分類を再計算し、名前登録なしで正式記録と同じ話者・本文・TXTを生成する"
@@ -749,17 +955,18 @@ public sealed class ScenarioCaptureTests : IDisposable
         await manager.BeginGameAsync("game"); await manager.SelectProcessAsync(Environment.ProcessId);
         var source = Source with { ProcessId = (uint)Environment.ProcessId };
         var nameSource = source with { Address = 101, HookName = "name" };
-        var rules = new CaptureRules { OutsideIsNarration = true, Selections = [
+        var rules = new CaptureRules { Selections = [
             new(source.HookCode, source.HookName, source.Context, source.Context2, CaptureRole.Body),
             new(nameSource.HookCode, nameSource.HookName, nameSource.Context, nameSource.Context2, CaptureRole.Name)] };
         await manager.SaveRulesAsync(rules);
         const string raw = "朝「おはよう」余韻";
         host.Emit(source, raw); host.Emit(nameSource, " 美咲 ");
-        Assert.Equal(new CaptureKind?[] { CaptureKind.Narration, CaptureKind.Dialogue, CaptureKind.Narration }, manager.Snapshot.PreviewItems.Select(x => x.Kind));
+        Assert.Equal(new CaptureKind?[] { null, CaptureKind.Dialogue, null }, manager.Snapshot.PreviewItems.Select(x => x.Kind));
         await Task.Delay(2100);
         var preview = manager.Snapshot.PreviewItems;
         Assert.Equal(raw, string.Concat(preview.Select(x => x.Text)));
         Assert.Equal("美咲", Assert.Single(preview, x => x.Kind == CaptureKind.Dialogue).Speaker);
+        Assert.All(preview.Where(x => x.Kind is null), item => Assert.Null(item.Speaker));
         Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, 0));
         Assert.Empty((await _store.GetCaptureProfilesAsync()).Single().Rules.Selections);
         foreach (var candidate in manager.Snapshot.Candidates)

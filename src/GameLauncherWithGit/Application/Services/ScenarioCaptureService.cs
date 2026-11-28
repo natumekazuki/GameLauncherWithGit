@@ -742,7 +742,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
         SpeakerPending[] ready;
         lock (_gate)
         {
-            ready = _speakerPending.Where(x => x.ReceivedAt.AddSeconds(2) <= now).ToArray();
+            ready = _speakerPending.Where(x => now - x.ReceivedAt >= ScenarioTextProcessor.SpeakerResolutionDelay).ToArray();
             foreach (var item in ready) _speakerPending.Remove(item);
         }
         foreach (var group in ready.GroupBy(x => x.Session))

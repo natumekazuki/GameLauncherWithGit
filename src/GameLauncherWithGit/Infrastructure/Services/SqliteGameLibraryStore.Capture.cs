@@ -516,24 +516,32 @@ public sealed partial class SqliteGameLibraryStore
         }
         await transaction.CommitAsync();
         var times = all.Where(x => selected.Contains(x.Id)).Select(x => x.ReceivedAt).ToArray();
-        if (times.Length > 0) await ResolveCaptureSpeakersCoreAsync(sessionId, times.Min(),
-            DateTimeOffset.UtcNow > times.Max().AddSeconds(2) ? DateTimeOffset.UtcNow : times.Max().AddSeconds(2), changed);
+        if (times.Length > 0)
+        {
+            // Explicit reapplication resolves selected historical items regardless of their original settle time.
+            var now = DateTimeOffset.UtcNow;
+            var closedAt = times.Max() + ScenarioTextProcessor.SpeakerResolutionDelay;
+            await ResolveCaptureSpeakersCoreAsync(sessionId, times.Min(), now > closedAt ? now : closedAt, changed);
+        }
     }
 
     public Task ResolveCaptureSpeakersAsync(long sessionId, DateTimeOffset since, DateTimeOffset now,
         IReadOnlyCollection<long>? sequences = null) => ResolveCaptureSpeakersCoreAsync(sessionId, since, now, null, sequences?.ToHashSet());
 
+    /// <summary>Loads matching context for one capture round but writes only the requested automatic values.</summary>
     private async Task ResolveCaptureSpeakersCoreAsync(long sessionId, DateTimeOffset since,
         DateTimeOffset now, IReadOnlySet<long>? selected, IReadOnlySet<long>? sequences = null)
     {
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
+        // A name can precede the earliest target by a window, and its competing body by another window.
+        var contextSince = (since - ScenarioTextProcessor.SpeakerResolutionDelay).ToUniversalTime().ToString("O");
         var events = new List<CaptureReceived>();
         await using (var query = CaptureCommand(connection, null, """
             SELECT e.ReceiveSequence,e.ReceivedAt,e.RawText,e.InputRole,s.ProcessId,s.Address,s.Context,s.Context2,s.HookCode,s.HookName
             FROM CaptureEvents e JOIN CaptureSources s ON s.Id=e.SourceId
             WHERE e.SessionId=$session AND e.ReceivedAt >= $since ORDER BY e.ReceiveSequence
-            """, ("$session", sessionId), ("$since", since.AddSeconds(-2).ToUniversalTime().ToString("O"))))
+            """, ("$session", sessionId), ("$since", contextSince)))
         await using (var reader = await query.ExecuteReaderAsync())
             while (await reader.ReadAsync()) events.Add(new(reader.GetInt64(0), DateTimeOffset.Parse(reader.GetString(1)),
                 new((uint)reader.GetInt64(4), ulong.Parse(reader.GetString(5), NumberStyles.HexNumber),
@@ -542,22 +550,19 @@ public sealed partial class SqliteGameLibraryStore
         var items = new List<CaptureTextItem>();
         await using (var query = CaptureCommand(connection, null, CaptureItemQuery +
             " WHERE i.SessionId=$session AND e.ReceivedAt >= $since ORDER BY i.ReceiveSequence,i.StartUtf16",
-            ("$session", sessionId), ("$since", since.AddSeconds(-2).ToUniversalTime().ToString("O"))))
+            ("$session", sessionId), ("$since", contextSince)))
         await using (var reader = await query.ExecuteReaderAsync())
             while (await reader.ReadAsync()) items.Add(ReadCaptureItem(reader));
         await using var transaction = connection.BeginTransaction();
-        foreach (var process in events.GroupBy(x => x.Source.ProcessId))
+        var pendingIds = sequences is null ? null : items.Where(x => sequences.Contains(x.Sequence)).Select(x => x.Id).ToHashSet();
+        // Compare all surrounding originals, then limit writes to ready or explicitly selected items.
+        foreach (var (id, speaker) in ScenarioTextProcessor.MatchSpeakers(events, items, now))
         {
-            var processSequences = process.Select(x => x.Sequence).ToHashSet();
-            foreach (var (id, speaker) in ScenarioTextProcessor.MatchSpeakers(process.ToArray(),
-                items.Where(x => processSequences.Contains(x.Sequence)).ToArray(), now))
-            {
-                if (selected is not null && !selected.Contains(id)) continue;
-                if (sequences is not null && !items.Any(x => x.Id == id && sequences.Contains(x.Sequence))) continue;
-                await using var update = CaptureCommand(connection, transaction,
-                    "UPDATE CaptureItems SET AutoSpeakerText=$speaker WHERE Id=$id", ("$id", id), ("$speaker", speaker));
-                await update.ExecuteNonQueryAsync();
-            }
+            // Surrounding candidates provide evidence without authorizing writes to their items.
+            if (selected?.Contains(id) == false || pendingIds?.Contains(id) == false) continue;
+            await using var update = CaptureCommand(connection, transaction,
+                "UPDATE CaptureItems SET AutoSpeakerText=$speaker WHERE Id=$id AND HasManualSpeaker=0", ("$id", id), ("$speaker", speaker));
+            await update.ExecuteNonQueryAsync();
         }
         await transaction.CommitAsync();
     }
