@@ -1,5 +1,6 @@
 using GameLauncherWithGit.Application.Models;
 using GameLauncherWithGit.Application.Services;
+using GameLauncherWithGit.Capture.Tests.Fixtures;
 using GameLauncherWithGit.Infrastructure.Services;
 using GameLauncherWithGit.Infrastructure.Abstractions;
 using System.Diagnostics;
@@ -11,14 +12,10 @@ namespace GameLauncherWithGit.Capture.Tests;
 
 public sealed class ScenarioCaptureTests : IDisposable
 {
-    private readonly string _directory = Path.Combine(Environment.GetEnvironmentVariable("SCENARIO_TEST_ROOT") ?? Path.GetTempPath(), "capture-" + Guid.NewGuid().ToString("N"));
+    private readonly ScenarioTestDatabase _database = new("capture-");
     private readonly SqliteGameLibraryStore _store;
     private static readonly CaptureSource Source = new(10, 100, 200, 0, "HQ@game", "body");
-    public ScenarioCaptureTests()
-    {
-        Directory.CreateDirectory(_directory);
-        _store = new(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
-    }
+    public ScenarioCaptureTests() => _store = _database.OpenStore();
     private async Task<(CaptureProfile Profile, long Session)> StartAsync()
     {
         await _store.UpsertAsync(new("game", "作品", "game.exe", null, null, null, GameCardStatus.Unknown));
@@ -49,7 +46,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         manager.LiveFeedCommitted += _ => throw new InvalidOperationException("Test listener");
         manager.LiveFeedCommitted += version =>
         {
-            using var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}");
+            using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
             connection.Open();
             using var count = connection.CreateCommand();
             count.CommandText = "SELECT COUNT(*) FROM CaptureItems WHERE SessionId=$session";
@@ -73,7 +70,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         host.Emit(body, "「一」");
         host.Emit(body, "「二」");
         await manager.FlushPendingAsync();
-        await using (var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}"))
+        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
         {
             await connection.OpenAsync();
             await using var trigger = connection.CreateCommand();
@@ -157,7 +154,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         var label = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Dialogue);
         await _store.SetCaptureLabelsAsync(session, [dialogue.Id], label.Id);
         await _store.SetCaptureSpeakerAsync(session, dialogue.Id, "美咲");
-        await using (var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}"))
+        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
@@ -656,14 +653,14 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Empty(await _store.GetCaptureRangesAsync(profile.Id));
         var beforeRangeSchema = await _store.GetGameCaptureItemsAsync(profile.Id, 0);
         // Model an existing capture database without the additive range table, using only this test's database.
-        await using (var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}"))
+        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
             command.CommandText = "DROP TABLE CaptureRanges";
             await command.ExecuteNonQueryAsync();
         }
-        var upgraded = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+        var upgraded = _database.OpenStore();
         Assert.Equal(beforeRangeSchema, await upgraded.GetGameCaptureItemsAsync(profile.Id, 0));
         Assert.Empty(await upgraded.GetCaptureRangesAsync(profile.Id));
         var end = (await _store.GetCaptureItemsAsync(second))[0].EndPosition;
@@ -686,7 +683,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Contains("[セリフ：手動名]", txt); Assert.Contains("「二章」", txt);
         Assert.DoesNotContain("範囲の", txt); Assert.DoesNotContain("別作品", txt);
         Assert.Equal(205, (await _store.GetGameCaptureItemsAsync(profile.Id, 0, unclassifiedOnly: true)).Count);
-        var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+        var reopened = _database.OpenStore();
         Assert.Equal(2, (await reopened.GetCaptureRangesAsync(profile.Id)).Count);
         Assert.All(await reopened.GetCaptureRangesAsync(profile.Id), x => Assert.Equal("自由な章名", x.Name));
         Assert.Equal(all, await reopened.GetGameCaptureItemsAsync(profile.Id, 0));
@@ -874,7 +871,7 @@ public sealed class ScenarioCaptureTests : IDisposable
     {
         var (profile, session) = await StartAsync();
         long label;
-        await using (var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}"))
+        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
@@ -885,7 +882,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         await _store.AppendCaptureAsync(session, Receive(1, "「発言」"), new());
         await _store.AppendCaptureAsync(session, Receive(2, "内心") with { LabelId = label }, new());
         await _store.AppendCaptureAsync(session, Receive(3, "地の文"), new() { OutsideIsNarration = true });
-        var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+        var reopened = _database.OpenStore();
         var dialogue = await reopened.GetGameCaptureItemsAsync(profile.Id, 0, kind: CaptureKind.Dialogue);
         Assert.Equal(new[] { "「発言」", "内心" }, dialogue.Select(x => x.Text));
         Assert.Equal(new[] { "セリフ", "心の声" }, dialogue.Select(x => x.LabelName));
@@ -1078,7 +1075,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(raw, target.RawText); Assert.Equal(3, target.ItemCount);
         await _store.DeleteCaptureEventsAsync(profile.Id, [target.Key, target.Key]);
         await _store.ReapplyCaptureRulesAsync(session, items.Select(x => x.Id).ToArray(), new() { SplitDialogue = false });
-        var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+        var reopened = _database.OpenStore();
         Assert.Equal("残す本文", Assert.Single(await reopened.GetGameCaptureItemsAsync(profile.Id, 0)).Text);
         Assert.Equal(new CaptureHistoryCounts(1, 2, 1), await reopened.GetCaptureHistoryCountsAsync(profile.Id));
         Assert.Equal(range, Assert.Single(await reopened.GetCaptureRangesAsync(profile.Id)));
@@ -1124,7 +1121,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(profile.Enabled, saved.Enabled); Assert.Equal(profile.BodyExecutablePath, saved.BodyExecutablePath);
         Assert.False(saved.Rules.SplitDialogue); Assert.Equal(profile.Rules.Names, saved.Rules.Names);
         Assert.Equal("別作品の本文", Assert.Single(await _store.GetGameCaptureItemsAsync(other.Id)).Text);
-        await using var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}");
+        await using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM CaptureSources WHERE SessionId=$session";
@@ -1233,7 +1230,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         await _store.AppendAsync(new(0, "repo", RepositorySyncHistoryStatus.Succeeded, time, time, 0, "pull", "fixture"));
         var history = (await _store.GetLatestByRepositoryIdsAsync(["repo"], 10))["repo"];
         // Remove only capture tables in this test-owned database to model the deployed pre-capture schema.
-        await using (var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}"))
+        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
@@ -1249,7 +1246,7 @@ public sealed class ScenarioCaptureTests : IDisposable
                 """;
             await command.ExecuteNonQueryAsync();
         }
-        var upgraded = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+        var upgraded = _database.OpenStore();
         var profile = await upgraded.GetOrCreateCaptureProfileAsync("game");
         Assert.Equal(game, await upgraded.FindByIdAsync("game"));
         Assert.Equal(links, await upgraded.GetByGameIdAsync("game"));
@@ -1257,9 +1254,5 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(new[] { CaptureKind.Dialogue, CaptureKind.Narration }, (await upgraded.GetCaptureLabelsAsync(profile.Id)).Select(x => x.Kind));
     }
 
-    public void Dispose()
-    {
-        SqliteConnection.ClearAllPools();
-        Directory.Delete(_directory, true);
-    }
+    public void Dispose() => _database.Dispose();
 }

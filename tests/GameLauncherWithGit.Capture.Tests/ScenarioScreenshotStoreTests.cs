@@ -1,4 +1,5 @@
 using GameLauncherWithGit.Application.Models;
+using GameLauncherWithGit.Capture.Tests.Fixtures;
 using GameLauncherWithGit.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,7 +11,8 @@ namespace GameLauncherWithGit.Capture.Tests;
 
 public sealed class ScenarioScreenshotStoreTests : IDisposable
 {
-    private readonly string _directory = Path.Combine(Environment.GetEnvironmentVariable("SCENARIO_TEST_ROOT") ?? Path.GetTempPath(), "screenshots-" + Guid.NewGuid().ToString("N"));
+    private readonly ScenarioTestDatabase _database = new("screenshots-");
+    private readonly string _directory;
     private readonly SqliteGameLibraryStore _store;
     private static readonly CaptureSource Source = new(1, 2, 3, 0, "hook", "body");
     private static readonly DateTimeOffset Time = DateTimeOffset.Parse("2026-11-06T12:00:00+09:00");
@@ -18,8 +20,8 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     private static ScreenshotImageData Image(char hash = 'a') => new(1, 1, new string(hash, 64), Png);
     public ScenarioScreenshotStoreTests()
     {
-        Directory.CreateDirectory(_directory);
-        _store = new(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+        _directory = _database.DirectoryPath;
+        _store = _database.OpenStore();
     }
     private async Task<(long Game, long Session)> StartAsync(string game = "game")
     {
@@ -31,7 +33,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         _store.AppendCaptureAsync(session, new(sequence, Time.AddSeconds(-sequence), Source, text, role), new());
     private async Task SeedCaptureLabel(long captureGameId, long labelId, string name, CaptureKind kind)
     {
-        await using var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}");
+        await using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = "INSERT INTO CaptureLabels(Id,CaptureGameId,Name,Kind) VALUES($id,$game,$name,$kind)";
@@ -301,7 +303,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         var image = await _store.SaveScreenshotAsync(new(game, new(session, 1)), Image(), Time);
         if (databaseFailure)
         {
-            await using var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}");
+            await using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
             command.CommandText = "CREATE TRIGGER fail_event_delete BEFORE DELETE ON CaptureEvents BEGIN SELECT RAISE(ABORT,'injected delete failure'); END";
@@ -536,7 +538,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         var id = await _store.SaveCaptureRangeAsync(game, "区間", new(session, 1, 0), new(session, 1, 2), [" 重要 ", "重要", "Tag", "tag"]);
         var otherId = await _store.SaveCaptureRangeAsync(other, "別区間", new(otherSession, 1, 0), new(otherSession, 1, 3), ["重要"]);
         Assert.Equal(new[] { "Tag", "tag", "重要" }, Assert.Single(await _store.GetCaptureRangesAsync(game)).Tags);
-        var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+        var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, _database.DatabasePath);
         Assert.Equal(new[] { "Tag", "tag", "重要" }, Assert.Single(await reopened.GetCaptureRangesAsync(game)).Tags);
         foreach (var invalid in new[] { " ", "a\nb", "a\rb" })
             await Assert.ThrowsAsync<ArgumentException>(() => _store.UpdateCaptureRangeAsync(game, id, "変更", [invalid]));
@@ -546,7 +548,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         var updated = Assert.Single(await _store.GetCaptureRangesAsync(game));
         Assert.Equal("変更", updated.Name);
         Assert.Equal(new[] { "再利用", "重要" }, updated.Tags);
-        await using (var failingConnection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}"))
+        await using (var failingConnection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
         {
             await failingConnection.OpenAsync();
             await using var trigger = failingConnection.CreateCommand();
@@ -568,7 +570,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         Assert.Empty(await _store.GetCaptureRangesAsync(game));
         Assert.Equal(new[] { "重要" }, Assert.Single(await _store.GetCaptureRangesAsync(other)).Tags);
         await _store.ClearCaptureHistoryAsync(other);
-        await using var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}");
+        await using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
         await connection.OpenAsync();
         await using var query = connection.CreateCommand();
         query.CommandText = "SELECT COUNT(*) FROM CaptureRangeTags";
@@ -1437,7 +1439,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         var request = new ScenarioMaterialImageRequest(long.MinValue, new ScenarioArchiveSelection(),
             new ScenarioMaterialWireVersion("not-a-game-id", 10, 20), new ScenarioMaterialSelectionVersion([], [], [], []),
             "not-a-selected-occurrence", "not-an-image");
-        var databasePath = Path.Combine(_directory, "library.db");
+        var databasePath = _database.DatabasePath;
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             _store.ReadScenarioImageAsync(ScenarioMaterialAccessLevel.Structure, request));
@@ -1569,9 +1571,5 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         }
     }
 
-    public void Dispose()
-    {
-        SqliteConnection.ClearAllPools();
-        Directory.Delete(_directory, true);
-    }
+    public void Dispose() => _database.Dispose();
 }
