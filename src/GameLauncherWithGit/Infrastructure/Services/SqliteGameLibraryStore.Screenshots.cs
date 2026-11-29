@@ -16,6 +16,12 @@ public sealed partial class SqliteGameLibraryStore
         (NOT EXISTS(SELECT 1 FROM CaptureDeletedSpans d WHERE d.SessionId=e.SessionId AND d.ReceiveSequence=e.ReceiveSequence)
             OR EXISTS(SELECT 1 FROM CaptureItems i WHERE i.SessionId=e.SessionId AND i.ReceiveSequence=e.ReceiveSequence))
         """;
+    private const string RequestedScreenshotJoins = $"""
+        FROM requested r
+        LEFT JOIN CaptureSessions s ON s.Id=r.SessionId
+        LEFT JOIN CaptureEvents e ON e.SessionId=r.SessionId AND e.ReceiveSequence=r.ReceiveSequence AND {ScreenshotEventVisible}
+        LEFT JOIN CaptureEventImages l ON l.SessionId=r.SessionId AND l.ReceiveSequence=r.ReceiveSequence
+        """;
     private sealed record ScenarioScreenshotAsset(string ImageId, int Width, int Height, string PixelHash, string FilePath);
     private readonly SemaphoreSlim _screenshotFilesLock = new(1, 1);
     private static string FormatScenarioId(long id) => id.ToString(CultureInfo.InvariantCulture);
@@ -173,10 +179,7 @@ public sealed partial class SqliteGameLibraryStore
             command.CommandText = $"""
                 WITH requested(Ordinal,SessionId,ReceiveSequence) AS (VALUES {string.Join(",", values)})
                 SELECT r.Ordinal,s.CaptureGameId,e.ReceiveSequence,l.ImageId,l.CapturedAt
-                FROM requested r
-                LEFT JOIN CaptureSessions s ON s.Id=r.SessionId
-                LEFT JOIN CaptureEvents e ON e.SessionId=r.SessionId AND e.ReceiveSequence=r.ReceiveSequence AND {ScreenshotEventVisible}
-                LEFT JOIN CaptureEventImages l ON l.SessionId=r.SessionId AND l.ReceiveSequence=r.ReceiveSequence
+                {RequestedScreenshotJoins}
                 WHERE s.CaptureGameId=$game
                 ORDER BY r.Ordinal,l.CapturedAt,l.ImageId
                 """;
@@ -217,9 +220,7 @@ public sealed partial class SqliteGameLibraryStore
         command.CommandText = $"""
             WITH requested(SessionId,ReceiveSequence) AS (VALUES {string.Join(",", values)})
             SELECT r.SessionId,r.ReceiveSequence,s.CaptureGameId,e.ReceiveSequence,COUNT(l.ImageId)
-            FROM requested r LEFT JOIN CaptureSessions s ON s.Id=r.SessionId
-            LEFT JOIN CaptureEvents e ON e.SessionId=r.SessionId AND e.ReceiveSequence=r.ReceiveSequence AND {ScreenshotEventVisible}
-            LEFT JOIN CaptureEventImages l ON l.SessionId=r.SessionId AND l.ReceiveSequence=r.ReceiveSequence
+            {RequestedScreenshotJoins}
             GROUP BY r.SessionId,r.ReceiveSequence,s.CaptureGameId,e.ReceiveSequence
             """;
         await using var reader = await command.ExecuteReaderAsync();

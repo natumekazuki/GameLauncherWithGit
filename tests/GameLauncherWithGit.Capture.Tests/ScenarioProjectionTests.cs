@@ -2,27 +2,23 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameLauncherWithGit.Application.Models;
 using GameLauncherWithGit.Application.Services;
+using GameLauncherWithGit.Capture.Tests.Fixtures;
 using GameLauncherWithGit.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace GameLauncherWithGit.Capture.Tests;
 
 public sealed class ScenarioProjectionTests : IDisposable
 {
-    private readonly string _directory = Path.Combine(Environment.GetEnvironmentVariable("SCENARIO_TEST_ROOT") ?? Path.GetTempPath(), "projection-" + Guid.NewGuid().ToString("N"));
+    private readonly ScenarioTestDatabase _database = new("projection-");
     private readonly SqliteGameLibraryStore _store;
     private static readonly CaptureSource Source = new(10, 100, 200, 0, "H", "body");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private const string Speaker = "機密話者_非公開";
     private static readonly string[] Lines = ["「機密本文_共通の長い冒頭です」", "「機密本文_続く発言も長いです」", "「機密本文_三番目の発言です」",
         "「機密本文_一周目だけの返答」", "「機密本文_再合流する長い本文です」", "「機密本文_合流した次の発言です」", "「機密本文_結びの長い発言です」"];
-    public ScenarioProjectionTests()
-    {
-        Directory.CreateDirectory(_directory);
-        _store = new(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
-    }
+    public ScenarioProjectionTests() => _store = _database.OpenStore();
     private async Task<long> GameAsync()
     {
         await _store.UpsertAsync(new("game", "projection", "synthetic.exe", null, null, null, GameCardStatus.Unknown));
@@ -408,7 +404,7 @@ public sealed class ScenarioProjectionTests : IDisposable
         var dialogue = (await _store.GetCaptureLabelsAsync(game)).Single(x => x.Kind == CaptureKind.Dialogue).Id;
         var narration = (await _store.GetCaptureLabelsAsync(game)).Single(x => x.Kind == CaptureKind.Narration).Id;
         long other;
-        await using (var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}"))
+        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
@@ -491,6 +487,7 @@ public sealed class ScenarioProjectionTests : IDisposable
 
     public void Dispose()
     {
-        _store.Dispose(); SqliteConnection.ClearAllPools(); Directory.Delete(_directory, true);
+        _store.Dispose();
+        _database.Dispose();
     }
 }

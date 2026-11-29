@@ -1,22 +1,17 @@
 using GameLauncherWithGit.Application.Models;
 using GameLauncherWithGit.Application.Services;
+using GameLauncherWithGit.Capture.Tests.Fixtures;
 using GameLauncherWithGit.Infrastructure.Services;
-using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace GameLauncherWithGit.Capture.Tests;
 
 public sealed class ScenarioFlowTests : IDisposable
 {
-    private readonly string _directory = Path.Combine(Environment.GetEnvironmentVariable("SCENARIO_TEST_ROOT") ?? Path.GetTempPath(), "flow-" + Guid.NewGuid().ToString("N"));
+    private readonly ScenarioTestDatabase _database = new("flow-", "synthetic.db");
     private readonly SqliteGameLibraryStore _store;
     private static readonly CaptureSource Source = new(1, 1, 1, 1, "body", "body");
-    public ScenarioFlowTests()
-    {
-        Directory.CreateDirectory(_directory);
-        _store = new(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "synthetic.db"));
-    }
+    public ScenarioFlowTests() => _store = _database.OpenStore();
     private async Task<(long Game, long Session)> BeginAsync()
     {
         await _store.UpsertAsync(new("synthetic", "合成シナリオ", "", null, null, null, GameCardStatus.Unknown));
@@ -46,7 +41,7 @@ public sealed class ScenarioFlowTests : IDisposable
         var (game, session) = await BeginAsync();
         await AppendAsync(session, 1, "一件だけの本文");
         await _store.EndCaptureSessionAsync(session);
-        var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "synthetic.db"));
+        var reopened = _database.OpenStore();
         var item = Assert.Single(await reopened.GetGameCaptureItemsAsync(game, 0));
         var graph = Build([Part(item.SessionId, item.Sequence, item.Text)], await reopened.GetScenarioFlowOverridesAsync(game));
         Assert.Equal(Assert.Single(graph.Charts).Id, Assert.Single(graph.Occurrences).ChartId);
@@ -213,5 +208,5 @@ public sealed class ScenarioFlowTests : IDisposable
         Assert.Contains(graph.Edges.SelectMany(x => x.Traversals), x => x.SessionId == first && x.ToOccurrenceId == ScenarioFlowBuilder.PositionId(new(first, 4, 0)));
     }
 
-    public void Dispose() { SqliteConnection.ClearAllPools(); Directory.Delete(_directory, true); }
+    public void Dispose() => _database.Dispose();
 }

@@ -1,7 +1,7 @@
 using GameLauncherWithGit.Application.Models;
+using GameLauncherWithGit.Capture.Tests.Fixtures;
 using GameLauncherWithGit.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace GameLauncherWithGit.Capture.Tests
@@ -9,16 +9,11 @@ namespace GameLauncherWithGit.Capture.Tests
 
 public sealed class ScenarioMatchingTests : IDisposable
 {
-    private readonly string _directory = Path.Combine(Environment.GetEnvironmentVariable("SCENARIO_TEST_ROOT") ?? Path.GetTempPath(), "matching-" + Guid.NewGuid().ToString("N"));
+    private readonly ScenarioTestDatabase _database = new("matching-");
     private readonly SqliteGameLibraryStore _store;
     private static readonly CaptureSource Source = new(10, 100, 200, 0, "H", "body");
     private static readonly string[] Common = ["冒頭の短文", "長い会話のアンカーになる文章です", "続きの短文", "うん", "共通の後半へ戻る長い文章です", "次の場面", "結びの言葉"];
-    public ScenarioMatchingTests()
-    {
-        Directory.CreateDirectory(_directory);
-        _store = Open();
-    }
-    private SqliteGameLibraryStore Open() => new(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+    public ScenarioMatchingTests() => _store = _database.OpenStore();
     private async Task<long> CreateAsync(string id = "game")
     {
         await _store.UpsertAsync(new(id, id, id + ".exe", null, null, null, GameCardStatus.Unknown));
@@ -183,7 +178,7 @@ public sealed class ScenarioMatchingTests : IDisposable
         var second = await AddAsync(game, Common);
         var batch = await _store.ProcessScenarioMatchingBatchAsync(game, 2);
         Assert.Equal(2, batch.ProcessedItems); Assert.True(batch.HasMore);
-        using var reopened = Open();
+        using var reopened = _database.OpenStore();
         var material = await reopened.GetScenarioMaterialAsync(game, new());
         Assert.Equal(7, material.Contents.Count);
         Assert.Equal(material.Version, (await reopened.GetScenarioMaterialAsync(game, new())).Version);
@@ -319,7 +314,7 @@ public sealed class ScenarioMatchingTests : IDisposable
         await AddAsync(game, lines);
         await _store.ProcessScenarioMatchingBatchAsync(game, 2);
         await _store.DisposeAsync();
-        using (var firstWorker = Open())
+        using (var firstWorker = _database.OpenStore())
         {
             firstWorker.StartScenarioMatching();
             await WaitForIndexAsync(120);
@@ -345,7 +340,7 @@ public sealed class ScenarioMatchingTests : IDisposable
             // Cancel even if a short batch is still pending; Dispose joins, rather than abandoning it.
             await firstWorker.DisposeAsync();
         }
-        using (var nextWorker = Open())
+        using (var nextWorker = _database.OpenStore())
         {
             nextWorker.StartScenarioMatching();
             await WaitForIndexAsync(360);
@@ -355,7 +350,7 @@ public sealed class ScenarioMatchingTests : IDisposable
             Assert.True(material.MatchingComplete); Assert.Equal(120, material.Contents.Count); Assert.Equal(360, material.Occurrences.Count);
             await nextWorker.DisposeAsync();
         }
-        using (var stoppedWorker = Open())
+        using (var stoppedWorker = _database.OpenStore())
         {
             stoppedWorker.StartScenarioMatching();
             await stoppedWorker.StopScenarioMatchingAsync();
@@ -365,7 +360,7 @@ public sealed class ScenarioMatchingTests : IDisposable
             Assert.Equal("終了時に既に受理されていた本文", Assert.Single(await stoppedWorker.GetCaptureItemsAsync(session)).Text);
         }
         SqliteConnection.ClearAllPools();
-        using var exclusive = new FileStream(Path.Combine(_directory, "library.db"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var exclusive = new FileStream(_database.DatabasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         Assert.True(exclusive.Length > 0);
     }
 
@@ -459,7 +454,7 @@ public sealed class ScenarioMatchingTests : IDisposable
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (true)
         {
-            await using var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}");
+            await using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
             await connection.OpenAsync(timeout.Token);
             await using var query = connection.CreateCommand();
             query.CommandText = "SELECT COUNT(*) FROM ScenarioSequenceIndex";
@@ -471,8 +466,7 @@ public sealed class ScenarioMatchingTests : IDisposable
     public void Dispose()
     {
         _store.Dispose();
-        SqliteConnection.ClearAllPools();
-        Directory.Delete(_directory, true);
+        _database.Dispose();
     }
 }
 }

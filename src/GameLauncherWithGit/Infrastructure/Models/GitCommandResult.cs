@@ -8,6 +8,19 @@ public sealed record GitCommandResult(
 {
 	public bool IsSuccess => ExitCode == 0;
 
+	internal bool IsNothingToCommit()
+	{
+		var text = $"{StandardError}\n{StandardOutput}";
+		return text.Contains("nothing to commit", StringComparison.OrdinalIgnoreCase)
+			|| text.Contains("no changes added to commit", StringComparison.OrdinalIgnoreCase)
+			|| text.Contains("作業ツリーはクリーン", StringComparison.OrdinalIgnoreCase)
+			|| text.Contains("コミットするものがありません", StringComparison.OrdinalIgnoreCase);
+	}
+
+	internal bool IsMissingValue() => ExitCode == 1
+		&& string.IsNullOrWhiteSpace(StandardError)
+		&& string.IsNullOrWhiteSpace(StandardOutput);
+
 	internal bool HasPullConflict()
 	{
 		var text = $"{StandardError}\n{StandardOutput}";
