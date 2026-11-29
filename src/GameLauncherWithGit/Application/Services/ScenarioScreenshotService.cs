@@ -14,6 +14,7 @@ public sealed record ScreenshotStatus(string Status, bool Busy, bool Registered,
     CaptureWindow? Window, bool ManualWindow, long SavedCount, ScreenshotFailure? LastFailure = null)
 {
     public ScreenshotSuccess? LastSuccess { get; init; }
+    internal long AttachmentRevision { get; init; }
 }
 
 public sealed class ScenarioScreenshotService : IAsyncDisposable
@@ -271,7 +272,8 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
         var saved = await _store.SaveScreenshotAsync(target, new(frame.Width, frame.Height, frame.PixelHash, frame.PngBytes), capturedAt, cancellationToken);
         // Publish only after commit, using the frozen event rather than the current live position.
         var success = new ScreenshotSuccess(target, saved.ImageId, _clock.GetUtcNow());
-        Update(s => s with { SavedCount = s.SavedCount + 1, Status = "スクリーンショットを保存しました", LastSuccess = success });
+        Update(s => s with { SavedCount = s.SavedCount + 1, AttachmentRevision = s.AttachmentRevision + 1,
+            Status = "スクリーンショットを保存しました", LastSuccess = success });
         return new(target.Event, saved.ImageId);
     }
 
@@ -298,6 +300,15 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
             throw new InvalidOperationException("選択した本文の画像を読み込めませんでした。");
         }
     }
+
+    /// <summary>PC限定の添付解除が確定した後に、画像件数のキャッシュを無効にする。</summary>
+    internal void NotifyAttachmentDeleted(long recordId, CaptureEventKey key, ScenarioScreenshotReference attachment) =>
+        Update(s => s with
+        {
+            AttachmentRevision = s.AttachmentRevision + 1,
+            LastSuccess = s.LastSuccess is { } last && last.Target.CaptureGameId == recordId && last.Target.Event == key &&
+                last.ImageId == attachment.ImageId ? null : s.LastSuccess
+        });
 
     private void Update(Func<ScreenshotStatus, ScreenshotStatus> update)
     {

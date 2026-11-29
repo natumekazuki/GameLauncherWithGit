@@ -232,6 +232,37 @@ public sealed partial class SqliteGameLibraryStore
         return counts;
     }
 
+    /// <summary>対象の添付解除を確定してから、既存の未参照ファイル整理を試みる。</summary>
+    public async Task<ScreenshotCleanupResult> DeleteEventScreenshotAsync(long captureGameId, CaptureEventKey key, ScenarioScreenshotReference attachment)
+    {
+        // 共有参照の確認が終わるまで、撮影・画像取得・ZIP出力と並行させない。
+        await _screenshotFilesLock.WaitAsync();
+        try
+        {
+            await EnsureInitializedAsync(default);
+            await using var connection = await OpenConnectionAsync(default);
+            await using var transaction = connection.BeginTransaction();
+            await using var remove = CaptureCommand(connection, transaction, $"""
+                DELETE FROM CaptureEventImages
+                WHERE SessionId=$session AND ReceiveSequence=$sequence AND ImageId=$image AND CapturedAt=$time
+                    AND EXISTS(SELECT 1 FROM CaptureEvents e JOIN CaptureSessions s ON s.Id=e.SessionId
+                        WHERE s.CaptureGameId=$game AND e.SessionId=$session AND e.ReceiveSequence=$sequence
+                            AND e.InputRole=1 AND {ScreenshotEventVisible})
+                """, ("$session", key.SessionId), ("$sequence", key.Sequence), ("$image", attachment.ImageId),
+                ("$time", attachment.CapturedAt.ToString("O")), ("$game", captureGameId));
+            if (await remove.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException("選んだ添付が見つかりません。画像を開き直してください。");
+
+            // 無関係なファイルの整理は再試行せず、別の受信イベントから参照中の画像は削除しない。
+            await using var shared = CaptureCommand(connection, transaction,
+                "SELECT EXISTS(SELECT 1 FROM CaptureEventImages WHERE ImageId=$id)", ("$id", attachment.ImageId));
+            var referenced = (long)(await shared.ExecuteScalarAsync())! != 0;
+            await transaction.CommitAsync();
+            return referenced ? new(0, []) : await CleanupUnreferencedScreenshotsCoreAsync(connection, [attachment.ImageId]);
+        }
+        finally { _screenshotFilesLock.Release(); }
+    }
+
     public async Task<ScreenshotCleanupResult> CleanupUnreferencedScreenshotsAsync()
     {
         await _screenshotFilesLock.WaitAsync();

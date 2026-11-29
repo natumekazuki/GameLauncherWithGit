@@ -21,7 +21,7 @@ public sealed partial class PlayRecordingOperations
         remove => Capture.LiveFeedCommitted -= value;
     }
 
-    internal long ScreenshotSavedCount => Screenshots.Snapshot.SavedCount;
+    internal long ScreenshotAttachmentRevision => Screenshots.Snapshot.AttachmentRevision;
 
     /// <summary>Loads a bounded live page only for the authorized target matching the captured version.</summary>
     internal Task<PlayRecordingPage> GetLiveItemsAsync(string gameId, PlayRecordingTarget expected,
@@ -36,8 +36,9 @@ public sealed partial class PlayRecordingOperations
     /// during live capture so newly appended text does not move the page boundary.
     /// </summary>
     public Task<PlayRecordingPage> GetItemsAsync(string gameId, PlayRecordingTarget expected, int limit = 40, int offset = 0,
-        CapturePosition? before = null, long? rangeId = null, string? textSearch = null, string? speakerSearch = null) =>
-        ReadTextPageAsync(gameId, expected, limit, offset, before, rangeId, textSearch, speakerSearch, null);
+        CapturePosition? before = null, long? rangeId = null, string? textSearch = null, string? speakerSearch = null,
+        bool unregisteredOnly = false) =>
+        ReadTextPageAsync(gameId, expected, limit, offset, before, rangeId, textSearch, speakerSearch, null, unregisteredOnly);
 
     /// <summary>Opens a transient observed interval through the same authorized history read.</summary>
     internal Task<PlayRecordingPage> GetObservedIntervalItemsAsync(string gameId, PlayRecordingTarget expected,
@@ -45,13 +46,15 @@ public sealed partial class PlayRecordingOperations
         ReadTextPageAsync(gameId, expected, limit, 0, before, null, textSearch, speakerSearch, interval);
 
     private Task<PlayRecordingPage> ReadTextPageAsync(string gameId, PlayRecordingTarget expected, int limit, int offset,
-        CapturePosition? before, long? rangeId, string? textSearch, string? speakerSearch, CaptureRangeSelection? interval) =>
+        CapturePosition? before, long? rangeId, string? textSearch, string? speakerSearch, CaptureRangeSelection? interval,
+        bool unregisteredOnly = false) =>
         ForGameAsync(gameId, expected, async () =>
         {
             if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
             if (offset < 0 || (before is not null && offset != 0)) throw new ArgumentOutOfRangeException(nameof(offset));
             var items = await Store.GetGameCaptureItemsAsync(expected.ProfileId, limit + 1, offset, latest: true,
-                rangeId: rangeId, textSearch: textSearch, speakerSearch: speakerSearch, before: before, interval: interval);
+                rangeId: rangeId, textSearch: textSearch, speakerSearch: speakerSearch, before: before, interval: interval,
+                unregisteredOnly: unregisteredOnly);
             return new PlayRecordingPage(items.TakeLast(limit).ToArray(), items.Count > limit);
         });
 

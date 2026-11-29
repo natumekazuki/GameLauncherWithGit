@@ -9,14 +9,6 @@ public partial class Capture
 {
     private ElementReference _rowMenu;
     private RowDeletion? _rowDeletion;
-    private string? _openRowMenuViewKey;
-
-    /// <summary>Protects the selected row from being replaced while its menu is open.</summary>
-    [JSInvokable]
-    public void RowMenuVisibility(string viewKey, bool open)
-    {
-        if (_displayedScope?.ViewKey == viewKey) _openRowMenuViewKey = open ? viewKey : null;
-    }
 
     /// <summary>Freezes the scope and rendered row for a single-row confirmation.</summary>
     private sealed record RowDeletion(DisplayedScope Scope, CaptureOccurrenceDeletionTarget Target);
@@ -35,9 +27,8 @@ public partial class Capture
             var target = await Store.GetCaptureOccurrenceDeletionTargetAsync(scope.RecordId,
                 new(item.Id, item.StartPosition, item.EndPosition));
             await RequireCurrentScopeAsync(scope);
-            // A late preview must not turn this menu into a deletion of another row or view.
+            // 最新ページから行が外れても、特定済みの本文出現は引き続き確認対象になる。
             if (RequestedGameId != _loadedGameId) return;
-            if (!_items.Contains(item)) throw ScopeChanged();
             _rowDeletion = new(scope, target);
             _historyDialog = HistoryDialog.DeleteRow;
             _focusEditor = true;

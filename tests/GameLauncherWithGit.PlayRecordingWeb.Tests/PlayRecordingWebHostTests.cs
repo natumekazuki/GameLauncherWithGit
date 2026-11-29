@@ -63,6 +63,7 @@ public sealed class PlayRecordingWebHostTests
         using var page = await SendAsync(client, "/", HttpMethod.Get, host: backendHost, forwardedScheme: "https", forwardedHost: forwardedHost);
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
         Assert.Contains("wss://recording.example.invalid", page.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Contains("/assets/capture-speaker.css", await page.Content.ReadAsStringAsync());
         using var asset = await SendAsync(client, "/assets/play-recording.css", HttpMethod.Get,
             host: backendHost, forwardedScheme: "https", forwardedHost: forwardedHost);
         Assert.Equal("text/css", asset.Content.Headers.ContentType?.MediaType);
@@ -72,7 +73,12 @@ public sealed class PlayRecordingWebHostTests
             host: backendHost, forwardedScheme: "https", forwardedHost: forwardedHost);
         Assert.Equal(HttpStatusCode.OK, feed.StatusCode);
         Assert.Equal("text/javascript", feed.Content.Headers.ContentType?.MediaType);
-        Assert.Contains("export function atEnd(", await feed.Content.ReadAsStringAsync());
+        Assert.Contains("export function scrollLatest(", await feed.Content.ReadAsStringAsync());
+        using var speaker = await SendAsync(client, "/assets/capture-speaker.js", HttpMethod.Get,
+            host: backendHost, forwardedScheme: "https", forwardedHost: forwardedHost);
+        Assert.Equal(HttpStatusCode.OK, speaker.StatusCode);
+        Assert.Equal("text/javascript", speaker.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("export function preserveComposition(", await speaker.Content.ReadAsStringAsync());
         using var desktopAsset = await SendAsync(client, "/assets/capture-view.js", HttpMethod.Get,
             host: backendHost, forwardedScheme: "https", forwardedHost: forwardedHost);
         Assert.Equal(HttpStatusCode.NotFound, desktopAsset.StatusCode);

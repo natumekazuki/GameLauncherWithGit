@@ -8,12 +8,13 @@ namespace GameLauncherWithGit.Components.Pages;
 public partial class Capture
 {
     private const string ObservedTextChoice = "observed";
+    private const string UnregisteredTextChoice = "unregistered";
     private ScenarioRangeFlowGraph? _flowGraph;
     private bool _flowOpen, _flowMatchingComplete, _flowLoading, _flowNeedsReload;
     private string? _flowReadError;
     private CaptureRangeSelection? _observedTextInterval;
     private double? _textTopBeforeFlow, _restoreFlowTextTop;
-    private string TextRangeChoice => _observedTextInterval is null
+    private string TextRangeChoice => _unregisteredOnly ? UnregisteredTextChoice : _observedTextInterval is null
         ? _rangeId.ToString(CultureInfo.InvariantCulture) : ObservedTextChoice;
 
     /// <summary>Switches mounted surfaces without discarding the text query or the chart state.</summary>
@@ -25,7 +26,6 @@ public partial class Capture
         _flowOpen = flow;
         if (flow)
         {
-            _following = false;
             if (_flowNeedsReload || _flowGraph is null && _flowReadError is null) await LoadFlowAsync();
         }
         else _restoreFlowTextTop = _textTopBeforeFlow;
@@ -79,18 +79,18 @@ public partial class Capture
         ClearDetail();
         DiscardCorrection();
         _rangeId = node.SavedRangeId ?? 0;
+        _unregisteredOnly = false;
         _observedTextInterval = node.SavedRangeId is null ? new(expected.RecordId, node.Start, node.End) : null;
         _filter = "all";
         _textSearchInput = _textSearch = _speakerSearchInput = _speakerSearch = "";
-        _following = false;
+        _latestPage = false;
         _offset = 0;
         _pageCeiling = null;
         _selected.Clear();
-        await LoadItemsAsync();
+        await LoadItemsAsync(scrollToEnd: false);
         if (!await CanPublishAsync(expected)) return;
         _flowOpen = false;
         _textTopBeforeFlow = _restoreFlowTextTop = null;
-        _scrollToEnd = false;
         _focusFeed = _itemsError is null;
     }, failureLabel: "区間の本文取得失敗");
 }

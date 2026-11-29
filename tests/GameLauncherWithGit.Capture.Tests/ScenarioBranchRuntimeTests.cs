@@ -481,6 +481,44 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.Empty(await _store.GetGameCaptureItemsAsync(b.Id));
     }
 
+    /// <summary>
+    /// PCの区間変更は成功時だけWebの既存の操作版を進める。削除後は同じ記録先の未登録一覧で本文を読める。
+    /// </summary>
+    [Fact]
+    public async Task DesktopRangeWritesAdvanceWebVersionAfterSuccessWithoutChangingRecordingTarget()
+    {
+        var profile = await AddGameAsync("game");
+        Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
+        var session = await _store.BeginCaptureSessionAsync(profile.Id);
+        await _store.AppendCaptureAsync(session, new(1, DateTimeOffset.UtcNow,
+            new(0, 100, 200, 0, "body-hook", "body"), "区間内の合成本文", CaptureRole.Body), new());
+        await _store.EndCaptureSessionAsync(session);
+        var item = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id));
+        var range = await _store.SaveCaptureRangeAsync(profile.Id, "変更前", item.StartPosition, item.EndPosition);
+        var before = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync()).Target;
+        PlayRecordingTarget Desktop() => PlayRecordingOperations.DesktopHistoryTarget(_capture.Snapshot, "game", profile.Id);
+
+        // 失敗した名前を保存できたように扱わず、Webの再取得も予約しない。
+        await Assert.ThrowsAsync<ArgumentException>(() => _play.RunDesktopHistoryAsync(Desktop(),
+            root => _store.UpdateCaptureRangeAsync(root, range, "", []), updatesRanges: true));
+        Assert.Equal(before, Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync()).Target);
+
+        // 改名では区間の所属はそのまま。削除では区間だけがなくなり、同じ本文が未登録に戻る。
+        await _play.RunDesktopHistoryAsync(Desktop(),
+            root => _store.UpdateCaptureRangeAsync(root, range, "変更後", []), updatesRanges: true);
+        var renamed = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync()).Target;
+        Assert.Equal(before.Version + 1, renamed.Version);
+        Assert.Equal("変更後", Assert.Single(await _play.GetRangesAsync("game", renamed)).Name);
+        Assert.Empty((await _play.GetItemsAsync("game", renamed, unregisteredOnly: true)).Items);
+        await _play.RunDesktopHistoryAsync(Desktop(),
+            root => _store.DeleteCaptureRangeAsync(root, range), updatesRanges: true);
+        var deleted = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync()).Target;
+        Assert.Equal(renamed.Version + 1, deleted.Version);
+        Assert.Equal((before.ProfileId, before.ScopeVersion, before.SessionId), (deleted.ProfileId, deleted.ScopeVersion, deleted.SessionId));
+        Assert.Empty(await _play.GetRangesAsync("game", deleted));
+        Assert.Equal(item, Assert.Single((await _play.GetItemsAsync("game", deleted, unregisteredOnly: true)).Items));
+    }
+
     private async Task<CaptureProfile> AddGameAsync(string id, string? repository = null)
     {
         await _store.UpsertAsync(new(id, id, "fixture.exe", repository, null, null, GameCardStatus.Unknown));

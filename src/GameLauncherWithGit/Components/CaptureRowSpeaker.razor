@@ -1,0 +1,14 @@
+@using GameLauncherWithGit.Application.Models
+
+@if (Item.IsSpeakerUnsetDialogue)
+{
+    <span class="scenario-row-speaker-unset">話者未設定</span>
+}
+else if (!string.IsNullOrWhiteSpace(Item.Speaker))
+{
+    <strong>@Item.Speaker</strong>
+}
+
+@code {
+    [Parameter, EditorRequired] public CaptureTextItem Item { get; set; } = default!;
+}

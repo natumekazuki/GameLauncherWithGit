@@ -173,6 +173,7 @@ public sealed class ScenarioProjectionTests : IDisposable
         var structure = await _store.GetScenarioProjectionAsync(game, new(RangeId: range), ScenarioMaterialAccessLevel.Structure);
         var stripped = JsonNode.Parse(Serialize(edited)); RemoveContent(stripped);
         Assert.True(JsonNode.DeepEquals(stripped, JsonNode.Parse(Serialize(structure))));
+        await _store.DeleteCaptureRangeAsync(game, range);
         await _store.SaveCaptureRangeAsync(game, "left", new(second, 1, 0), new(second, 1, common[0].Length), ["sparse"]);
         await _store.SaveCaptureRangeAsync(game, "right", new(second, 3, 0), new(second, 3, common[2].Length), ["sparse"]);
         var sparse = Assert.IsType<ScenarioStructureProjection>(await _store.GetScenarioProjectionAsync(game,
@@ -420,13 +421,17 @@ public sealed class ScenarioProjectionTests : IDisposable
              new(other, "not dialogue"), new(dialogue, null), new(dialogue, "ALICE")]);
         var second = await VisitAsync(game, [parts[0]]);
         await _store.SetCaptureSpeakerAsync(second, Assert.Single(await _store.GetCaptureItemsAsync(second, 0)).Id, "Alice");
-        var wholeId = await _store.SaveCaptureRangeAsync(game, "whole", new(first, 1, 0), new(second, 1, parts[0].Length));
+        var wholeId = await _store.SaveCaptureRangeAsync(game, "whole", new(first, 1, 6), new(first, 1, raw.Length));
         var revisitId = await _store.SaveCaptureRangeAsync(game, "revisit", new(second, 1, 0), new(second, 1, parts[0].Length));
         var holeId = await _store.SaveCaptureRangeAsync(game, "hole", new(first, 1, 3), new(first, 1, 6), ["hole"]);
-        var offset = parts[0].Length + parts[1].Length;
+        var categorySession = await VisitAsync(game, [string.Concat(parts[2..6])]);
+        var categoryBoundaries = parts[2..6].Select((_, i) => parts.Skip(2).Take(i + 1).Sum(x => x.Length)).SkipLast(1).ToArray();
+        await _store.SplitCaptureEventAsync(categorySession, 1, categoryBoundaries,
+            [new(narration, "not dialogue"), new(null, "not dialogue"), new(other, "not dialogue"), new(dialogue, null)]);
+        var offset = 0;
         for (var index = 2; index <= 5; index++)
         {
-            await _store.SaveCaptureRangeAsync(game, $"part-{index}", new(first, 1, offset), new(first, 1, offset + parts[index].Length));
+            await _store.SaveCaptureRangeAsync(game, $"part-{index}", new(categorySession, 1, offset), new(categorySession, 1, offset + parts[index].Length));
             offset += parts[index].Length;
         }
         var initial = await _store.GetScenarioMaterialAsync(game, new());
@@ -436,7 +441,7 @@ public sealed class ScenarioProjectionTests : IDisposable
             var full = Assert.IsType<ScenarioFullProjection>(await _store.GetScenarioProjectionAsync(game, selection, ScenarioMaterialAccessLevel.Full));
             var structure = Assert.IsType<ScenarioStructureProjection>(await _store.GetScenarioProjectionAsync(game, selection, ScenarioMaterialAccessLevel.Structure));
             var range = full.Ranges.Single(x => x.Id == wholeId.ToString());
-            Assert.Equal(new[] { new ScenarioRangeSpeakerCount("ALICE", 1), new ScenarioRangeSpeakerCount("Alice", 3) }, range.SpeakerCounts);
+            Assert.Equal(new[] { new ScenarioRangeSpeakerCount("ALICE", 1), new ScenarioRangeSpeakerCount("Alice", 2) }, range.SpeakerCounts);
             Assert.Equal(1, range.UnknownSpeakerDialogueCount);
             Assert.All(full.Ranges.Where(x => x.Name is "part-2" or "part-3" or "part-4"), x =>
             { Assert.Empty(x.SpeakerCounts); Assert.Equal(0, x.UnknownSpeakerDialogueCount); Assert.NotEmpty(x.Spans); });
@@ -445,7 +450,7 @@ public sealed class ScenarioProjectionTests : IDisposable
             if (selection.ExcludeTags is not null)
             {
                 Assert.DoesNotContain(full.Ranges, x => x.Id == holeId.ToString());
-                Assert.Equal(9, full.Occurrences.Count); // seven stored items, one revisit, and an extra clip of the first item
+                Assert.Equal(13, full.Occurrences.Count); // 本文7件・再訪1件・分類例4件・先頭本文の切り出し1件
                 Assert.Equal(3, full.Occurrences.Count(x => x.Source.SessionId == first.ToString() && x.Source.StartUtf16 < parts[0].Length * 2));
             }
             Assert.Equal(JsonSerializer.Serialize(full.Ranges, Json), JsonSerializer.Serialize(structure.Ranges, Json));
@@ -459,7 +464,7 @@ public sealed class ScenarioProjectionTests : IDisposable
             if (selection.TextSearch is not null)
                 Assert.Equal(new ScenarioRangeSpeakerCount("ALICE", 1), Assert.Single(Assert.Single(filtered.Ranges).SpeakerCounts));
             else
-                Assert.Equal(new[] { new ScenarioRangeSpeakerCount("ALICE", 1), new ScenarioRangeSpeakerCount("Alice", 3) },
+                Assert.Equal(new[] { new ScenarioRangeSpeakerCount("ALICE", 1), new ScenarioRangeSpeakerCount("Alice", 2) },
                     filtered.Ranges.Single(x => x.Id == wholeId.ToString()).SpeakerCounts);
         }
         var unclassified = Assert.IsType<ScenarioStructureProjection>(await _store.GetScenarioProjectionAsync(game,

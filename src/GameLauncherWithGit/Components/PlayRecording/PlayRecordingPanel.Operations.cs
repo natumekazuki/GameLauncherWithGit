@@ -22,6 +22,7 @@ public partial class PlayRecordingPanel
     private bool _finishAfterRangeSave;
     private bool _waitingAfterResume;
     private readonly Dictionary<long, string> _rangeStartLabels = [];
+    private long? _rangeListAttemptedVersion;
     private ScenarioRecordingDisplay RecordingDisplay => _state switch
     {
         { Paused: true } => ScenarioRecordingDisplay.Paused,
@@ -164,7 +165,13 @@ public partial class PlayRecordingPanel
         if (!WebSession.IsConnectionCurrent(connectionVersion)) return;
         var current = await GetVisibleStateAsync(connectionVersion);
         ApplyStatus(current, connectionVersion);
-        if (statusOnly || _state is not { } state) return;
+        if (_state is not { } state) return;
+        if (statusOnly)
+        {
+            // 前面の操作で処理中でも、同じ権限で新着本文を読む。
+            if (refreshLatestText) await RefreshLatestTextAsync();
+            return;
+        }
 
         if (state.PendingRange is { } pending)
         {
@@ -179,8 +186,10 @@ public partial class PlayRecordingPanel
         {
             _rangeDraft = null;
             _finishAfterRangeSave = false;
-            if (_savedRangesOpen) await LoadRangesAsync();
         }
+
+        if (_state is { } currentState && _rangeListAttemptedVersion != currentState.Target.Version)
+            await LoadRangesAsync(ForDisplay(currentState), showLoading: _savedRangesOpen);
 
         if (loadPane || _paneNeedsLoad)
         {
@@ -191,8 +200,8 @@ public partial class PlayRecordingPanel
         else if (refreshLatestText)
         {
             await RefreshLatestTextAsync();
-            // A PC screenshot can arrive without new text; refresh only visible metadata on a saved-count change.
-            if (CanFollowText && _appliedScreenshotCount != Operations.ScreenshotSavedCount)
+            // PCの添付は新着本文なしでも変わり得るので、表示中の画像件数を別に再取得する。
+            if (CanReadLiveText && _appliedScreenshotCount != Operations.ScreenshotAttachmentRevision)
                 await LoadImageCountsAsync();
         }
     }
@@ -258,12 +267,12 @@ public partial class PlayRecordingPanel
         _waitingAfterResume = false;
         _latest = true;
         _scrollToLatest = false;
-        _feedScope++;
+        _livePageRevision++;
         _appliedFeedRevision = _appliedSpeakerRevision = _appliedScreenshotCount = 0;
-        _atFeedEnd = false;
         _pendingTail = null;
         ResetTextPages();
         _textRangeId = null;
+        _unregisteredOnly = false;
         _openedFlowRange = null;
         _textSearchInput = _speakerSearchInput = "";
         _textSearch = _speakerSearch = null;
@@ -275,6 +284,7 @@ public partial class PlayRecordingPanel
         _rowButtons.Clear();
         _nextFocus = null;
         _ranges = null;
+        _rangeListAttemptedVersion = null;
         _rangeStartLabels.Clear();
         _labels = [];
         _rangeTags = _speakers = [];
@@ -291,28 +301,64 @@ public partial class PlayRecordingPanel
 
     private Task LoadRangesAsync() => _state is { } state ? LoadRangesAsync(ForDisplay(state)) : Task.CompletedTask;
 
-    private async Task LoadRangesAsync(DisplayTarget target)
+    /// <summary>区間メタデータを更新し、所属が変わったときだけ未登録の表示ページを読み直す。</summary>
+    private async Task LoadRangesAsync(DisplayTarget target, bool showLoading = true, bool refreshFilteredPage = true)
     {
+        var previous = _ranges;
+        var recovering = _rangesError;
         await ReadAsync(target, "ranges", gameId => Operations.GetRangesAsync(gameId, target.Recording), ranges =>
             {
                 _ranges = ranges;
+                _rangeListAttemptedVersion = target.Recording.Version;
                 _rangeTags = ranges.SelectMany(x => x.Tags).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
                 _rangesError = false;
-            }, () => _rangesError = true, loading => _rangesLoading = loading);
-        // Only duplicate names need a distinguishing date; resolve their original start in this record.
-        if (!_rangesError && _ranges is { } saved)
-        {
-            foreach (var range in saved.GroupBy(x => x.Name, StringComparer.Ordinal).Where(g => g.Count() > 1).SelectMany(g => g))
+            }, () =>
             {
-                if (_rangeStartLabels.ContainsKey(range.Id) || _state is not { } current || !IsWorkspaceCurrent(target)) continue;
-                var recorded = ForDisplay(current);
-                await ReadAsync(recorded, "range start", gameId => Operations.GetItemAtAsync(gameId, recorded.Recording, range.Start),
-                    item => _rangeStartLabels[range.Id] = item.ReceivedAt.ToLocalTime().ToString("M/d HH:mm:ss"), () => { });
+                // 取得済みの名前は保持する。失敗した版を記録して、同じ版を定期処理で再試行し続けない。
+                _rangesError = true;
+                _rangeListAttemptedVersion = target.Recording.Version;
+            },
+            showLoading ? loading => _rangesLoading = loading : null);
+        if (_rangeDraft is not null && _state is { } displayed && IsWorkspaceCurrent(target))
+            await LoadSpeakersAsync(ForDisplay(displayed));
+        if (!IsWorkspaceCurrent(target) || _rangesError || _ranges is not { } saved) return;
+
+        if (_unregisteredOnly && (recovering || previous is null ||
+            !previous.Select(range => range.Id).SequenceEqual(saved.Select(range => range.Id))))
+        {
+            // 最初のページだけ、以前は区間内だった末尾の本文を古い上限で除外しない。
+            // 過去ページで使っているカーソルは保持し、最新への移動も要求しない。
+            _pausedBefore = null;
+            if (refreshFilteredPage && _pane == Pane.Text && _textItems is not null)
+            {
+                await LoadTextAsync(keepRangeReadingAnchor: true);
+                if (IsWorkspaceCurrent(target) && _unregisteredOnly && _olderPages.Count == 0 && !_textError) FreezeTextPage();
             }
         }
-        if (_rangeDraft is not null)
-            await ReadAsync(target, "speakers", gameId => Operations.GetSpeakersAsync(gameId, target.Recording), speakers => _speakers = speakers, () => _speakers = []);
+
+        // 同名区間だけ、同じ記録先の開始時刻で区別する。
+        foreach (var range in saved.GroupBy(x => x.Name, StringComparer.Ordinal).Where(g => g.Count() > 1).SelectMany(g => g))
+        {
+            if (_rangeStartLabels.ContainsKey(range.Id) || _state is not { } current || !IsWorkspaceCurrent(target)) continue;
+            var recorded = ForDisplay(current);
+            await ReadAsync(recorded, "range start", gameId => Operations.GetItemAtAsync(gameId, recorded.Recording, range.Start),
+                item => _rangeStartLabels[range.Id] = item.ReceivedAt.ToLocalTime().ToString("M/d HH:mm:ss"), () => { });
+        }
     }
+
+    /// <summary>表示中の本文を更新する。区間を取得できていない場合は一緒に再試行する。</summary>
+    private Task RefreshTextAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
+    {
+        if (_rangesError && _state is { } state)
+            await LoadRangesAsync(ForDisplay(state), refreshFilteredPage: false);
+        if (!IsWorkspaceCurrent(target)) return;
+        await LoadTextAsync(keepRangeReadingAnchor: _unregisteredOnly);
+        if (IsWorkspaceCurrent(target) && _unregisteredOnly && _olderPages.Count == 0 && !_textError) FreezeTextPage();
+    });
+
+    private Task LoadSpeakersAsync(DisplayTarget target) =>
+        ReadAsync(target, "speakers", gameId => Operations.GetSpeakersAsync(gameId, target.Recording),
+            speakers => _speakers = speakers, () => _speakers = []);
 
     private Task StartRangeAsync(DisplayTarget target) => RunMutationAsync(target, async () =>
     {
@@ -320,6 +366,17 @@ public partial class PlayRecordingPanel
         await RefreshStatusAsync(loadPane: false);
         if (IsWorkspaceCurrent(target)) FocusAfterRender(FocusTarget.RangeStatus);
     }, "区間開始失敗");
+
+    private Task StartRangeFromDetailAsync(DisplayTarget target, CaptureOccurrenceKey key, CaptureTextItem item) =>
+        RunMutationAsync(target, async () =>
+        {
+            _detailSuccess = null;
+            if (_rangeDraft is not null)
+                throw new CaptureRangeConflictException("区間草稿を保存または取り消してください。");
+            await UseActionAsync(target, gameId => Operations.StartRangeAsync(gameId, target.Recording, item));
+            await RefreshStatusAsync(loadPane: false);
+            if (IsDetailCurrent(target, key)) _detailSuccess = "この本文から区間を開始しました。";
+        }, "区間開始失敗", isStillRelevant: () => IsDetailCurrent(target, key) && _galleryItem?.Id == item.Id);
 
     private Task EndRangeAsync(DisplayTarget target) => RunMutationAsync(target, async () =>
     {
@@ -402,7 +459,6 @@ public partial class PlayRecordingPanel
                 _actionError = new("記録終了失敗", "区間は保存しました。現在の記録を確認して、もう一度終了してください。");
             }
         }
-        if (_savedRangesOpen) await LoadRangesAsync();
         await RefreshStatusAsync(loadPane: false, refreshLatestText: false);
         if (IsWorkspaceCurrent(target))
             FocusAfterRender(FocusTarget.Ranges);

@@ -14,7 +14,7 @@
     <p class="capture-occurrence-text">@Item.Text</p>
     <CaptureOccurrenceImages Occurrence="key" ImageCount="ImageCount" ImageIndex="ImageIndex" ImageSource="@ImageSource"
                              ImagesLoading="ImagesLoading" ImageError="@ImageError" Disabled="Disabled"
-                             RetryImages="RetryImages" MoveImage="MoveImage" ImageDecodeFailed="ImageDecodeFailed" />
+                             RetryImages="RetryImages" MoveImage="MoveImage" ImageDecodeFailed="ImageDecodeFailed" Actions="ImageActions" />
     @if (Edit.HasDelegate || Copy.HasDelegate)
     {
         <div class="capture-occurrence-actions">
@@ -46,6 +46,8 @@
 
     /// <summary>Optional host editor and existing range actions, anchored to the displayed item.</summary>
     [Parameter] public RenderFragment? ChildContent { get; set; }
+    /// <summary>表示中の画像に対して、呼び出し側が必要に応じて追加する操作。</summary>
+    [Parameter] public RenderFragment? ImageActions { get; set; }
 
     /// <summary>Requests closing the view without modifying its item or discarding any host draft.</summary>
     [Parameter] public EventCallback<CaptureOccurrenceKey> Close { get; set; }

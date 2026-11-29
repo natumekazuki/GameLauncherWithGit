@@ -13,6 +13,8 @@ public interface IScenarioScreenshotStore
         IReadOnlyCollection<CaptureEventKey> events, CancellationToken cancellationToken = default);
     /// <summary>Counts attachments of each requested event, including zero. A missing event or wrong owner fails the read.</summary>
     Task<IReadOnlyDictionary<CaptureEventKey, int>> GetScreenshotCountsAsync(long captureGameId, IReadOnlyCollection<CaptureEventKey> events);
+    /// <summary>確認した受信イベントと画像の関連付けだけを外し、共有PNGは残す。</summary>
+    Task<ScreenshotCleanupResult> DeleteEventScreenshotAsync(long captureGameId, CaptureEventKey key, ScenarioScreenshotReference attachment);
     Task<ScreenshotCleanupResult> CleanupUnreferencedScreenshotsAsync();
     Task<byte[]> ReadScenarioImageAsync(ScenarioMaterialAccessLevel level, ScenarioMaterialImageRequest request,
         CancellationToken cancellationToken = default);
