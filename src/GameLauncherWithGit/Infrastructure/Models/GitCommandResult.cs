@@ -8,6 +8,10 @@ public sealed record GitCommandResult(
 {
 	public bool IsSuccess => ExitCode == 0;
 
+	internal static string? FirstNonEmptyLine(string value) => string.IsNullOrWhiteSpace(value) ? null : value
+		.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+		.FirstOrDefault();
+
 	internal bool IsNothingToCommit()
 	{
 		var text = $"{StandardError}\n{StandardOutput}";

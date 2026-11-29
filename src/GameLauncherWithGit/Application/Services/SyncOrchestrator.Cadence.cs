@@ -228,7 +228,7 @@ public sealed partial class SyncOrchestrator
 	{
 		string[] branchCommand = ["symbolic-ref", "--quiet", "HEAD"];
 		var branchResult = await RunGitAsync(repositoryId, branchCommand, token);
-		if (!branchResult.IsSuccess || FirstNonEmptyLine(branchResult.StandardOutput) is not { } branch
+		if (!branchResult.IsSuccess || GitCommandResult.FirstNonEmptyLine(branchResult.StandardOutput) is not { } branch
 			|| !branch.StartsWith("refs/heads/", StringComparison.Ordinal))
 		{
 			throw new SyncCommandException(repositoryId, "symbolic-ref --quiet HEAD",
@@ -436,7 +436,7 @@ public sealed partial class SyncOrchestrator
 			if (!symbolic.IsMissingValue()) return null; // Do not write through a symbolic tracking ref.
 
 			var selected = await RunGitAsync(repositoryId, ["symbolic-ref", "--quiet", "HEAD"], token);
-			return selected.IsSuccess && FirstNonEmptyLine(selected.StandardOutput) == target.SourceRef
+			return selected.IsSuccess && GitCommandResult.FirstNonEmptyLine(selected.StandardOutput) == target.SourceRef
 				? new(trackingRef, fetchRefspec) : null;
 		}
 		catch (Exception) when (!token.IsCancellationRequested)
@@ -496,7 +496,7 @@ public sealed partial class SyncOrchestrator
 				shouldPauseRepository: false, isPushStep: true);
 		}
 		var branch = await RunGitAsync(repositoryId, ["symbolic-ref", "--quiet", "HEAD"], token);
-		if (!branch.IsSuccess || FirstNonEmptyLine(branch.StandardOutput) != target.SourceRef)
+		if (!branch.IsSuccess || GitCommandResult.FirstNonEmptyLine(branch.StandardOutput) != target.SourceRef)
 		{
 			throw new SyncCommandException(repositoryId, "push",
 				"送信元ブランチが切り替わったため送信を見送りました。", startedAt,

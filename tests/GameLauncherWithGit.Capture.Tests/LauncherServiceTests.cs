@@ -112,6 +112,58 @@ public sealed class LauncherServiceTests : IAsyncDisposable
         Assert.Empty(deps.Statuses);
     }
 
+    [Theory]
+    [InlineData("configured", null)]
+    [InlineData("no upstream", null)]
+    [InlineData("detached", "branch --show-current")]
+    [InlineData("config failed", "config --get branch.work.merge")]
+    public async Task LaunchKeepsTrackingLookupOutcomesDistinct(string outcome, string? failedCommand)
+    {
+        var executable = Path.Combine(_directory.FullName, "fixture.exe");
+        await File.WriteAllTextAsync(executable, "not an executable");
+        await _store.UpsertAsync(new("fixture", "fixture", executable, null, null, null, GameCardStatus.Unknown));
+        await using var capture = new ScenarioCaptureService(_store, new UnusedHost(), NullLogger<ScenarioCaptureService>.Instance);
+        using var cancellation = new CancellationTokenSource();
+        var commands = new List<string>();
+        var deps = new LaunchDependencies(executable, historyFails: false, repositoryPath: "fixture-repository")
+        {
+            RunGit = (arguments, token) =>
+            {
+                Assert.Equal(cancellation.Token, token);
+                var command = string.Join(' ', arguments);
+                commands.Add(command);
+                return command switch
+                {
+                    "fetch" or "add -A" or "status --porcelain" => new(0, "", ""),
+                    "rev-list --left-right --count HEAD...@{upstream}" => new(0, "0\t0", ""),
+                    "branch --show-current" => new(0, outcome == "detached" ? "" : "\n work \n ignored", ""),
+                    "config --get branch.work.remote" => outcome == "no upstream" ? new(1, "", "") : new(0, "origin", ""),
+                    "config --get branch.work.merge" => outcome == "config failed" ? new(1, "", "config unreadable") : new(0, " Refs/Heads/team/trunk ", ""),
+                    "pull --rebase --autostash origin team/trunk" => new(0, "", ""),
+                    _ => throw new InvalidOperationException(command)
+                };
+            }
+        };
+        var launches = 0;
+        var launcher = new LauncherService(deps, deps, deps, NullLogger<LauncherService>.Instance, capture,
+            _ => { launches++; return new(true, StartedMessage); });
+
+        var launched = await launcher.LaunchAsync("fixture", cancellation.Token);
+
+        Assert.Equal(failedCommand is null, launched.IsSuccess);
+        Assert.Equal(failedCommand is null ? 1 : 0, launches);
+        if (failedCommand is not null)
+        {
+            Assert.Contains($"command=git {failedCommand}", launched.Message);
+            Assert.Contains(outcome == "detached" ? "detached HEAD" : "config unreadable", launched.Message);
+        }
+        List<string> expected = ["fetch", "rev-list --left-right --count HEAD...@{upstream}", "add -A", "status --porcelain", "branch --show-current"];
+        if (outcome != "detached") expected.Add("config --get branch.work.remote");
+        if (outcome is "configured" or "config failed") expected.Add("config --get branch.work.merge");
+        if (outcome == "configured") expected.Add("pull --rebase --autostash origin team/trunk");
+        Assert.Equal(expected, commands);
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _store.DisposeAsync();
@@ -135,17 +187,18 @@ public sealed class LauncherServiceTests : IAsyncDisposable
         public CaptureProcess? GetForegroundProcess() => null;
     }
 
-    private sealed class LaunchDependencies(string executable, bool historyFails)
+    private sealed class LaunchDependencies(string executable, bool historyFails, string? repositoryPath = null)
         : IGameLibraryService, ISaveLinkService, IGitService
     {
         public List<GameCardStatus> Statuses { get; } = [];
         public int SaveLinkPrepareCalls { get; private set; }
         public int GitCalls { get; private set; }
         public int MarkLaunchedCalls { get; private set; }
+        public Func<IReadOnlyList<string>, CancellationToken, GitCommandResult>? RunGit { get; init; }
 
         public Task<GameCardItem?> FindByIdAsync(string gameId, CancellationToken cancellationToken = default) =>
             Task.FromResult<GameCardItem?>(new(gameId, gameId, executable,
-                executable.Length == 0 ? "fixture-repository" : null, null, null, GameCardStatus.Unknown));
+                repositoryPath ?? (executable.Length == 0 ? "fixture-repository" : null), null, null, GameCardStatus.Unknown));
 
         public Task<SaveLinkPrepareResult> EnsureReadyForLaunchAsync(string gameId, CancellationToken cancellationToken = default)
         {
@@ -190,7 +243,7 @@ public sealed class LauncherServiceTests : IAsyncDisposable
             CancellationToken cancellationToken = default)
         {
             GitCalls++;
-            throw new InvalidOperationException("Git must not run");
+            return Task.FromResult(RunGit?.Invoke(arguments, cancellationToken) ?? throw new InvalidOperationException("Git must not run"));
         }
         public Task<GitCommandResult> CheckAvailabilityAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }

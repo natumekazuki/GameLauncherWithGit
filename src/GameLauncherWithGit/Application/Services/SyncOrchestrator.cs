@@ -575,14 +575,14 @@ public sealed partial class SyncOrchestrator : ISyncOrchestrator, IDisposable
 		}
 
 		var tracking = await TryGetTrackingInfoAsync(repositoryPath, startedAt, cancellationToken);
-		if (tracking is not null)
+		if (tracking is { } target)
 		{
 			// A new change may have arrived while awaiting fetch or the upstream lookup.
 			if (mayAcquireWorktree?.Invoke() == false) return true;
-			string[] pullCommand = ["pull", "--rebase", "--autostash", tracking.RemoteName, tracking.MergeTarget];
+			string[] pullCommand = ["pull", "--rebase", "--autostash", target.RemoteName, target.MergeTarget];
 			var pullResult = mayAcquireWorktree is null
 				? await RunGitAsync(repositoryPath, pullCommand, cancellationToken)
-				: await RunCadenceIncomingAsync(repositoryPath, tracking.RemoteName, tracking.MergeTarget, mayAcquireWorktree, cancellationToken);
+				: await RunCadenceIncomingAsync(repositoryPath, target.RemoteName, target.MergeTarget, mayAcquireWorktree, cancellationToken);
 			if (!pullResult.IsSuccess)
 			{
 				throw new SyncCommandException(
@@ -691,24 +691,19 @@ public sealed partial class SyncOrchestrator : ISyncOrchestrator, IDisposable
 		return result.GetFailureReason();
 	}
 
-	private async Task<TrackingInfo?> TryGetTrackingInfoAsync(
+	private async Task<(string RemoteName, string MergeTarget)?> TryGetTrackingInfoAsync(
 		string repositoryPath,
 		DateTimeOffset startedAt,
 		CancellationToken cancellationToken)
 	{
-		var branchResult = await RunGitAsync(repositoryPath, ["branch", "--show-current"], cancellationToken);
-		if (!branchResult.IsSuccess)
+		var tracking = await GitTrackingReader.ReadAsync(RunGitAsync, repositoryPath, cancellationToken);
+		if (tracking.Failure is { } failure)
 		{
-			throw new SyncCommandException(
-				repositoryPath,
-				"branch --show-current",
-				BuildFailureReason(branchResult),
-				startedAt,
-				shouldPauseRepository: true);
+			throw new SyncCommandException(repositoryPath, failure.Command, BuildFailureReason(failure.Result),
+				startedAt, shouldPauseRepository: true);
 		}
 
-		var branchName = FirstNonEmptyLine(branchResult.StandardOutput);
-		if (string.IsNullOrWhiteSpace(branchName))
+		if (tracking.IsDetachedHead)
 		{
 			throw new SyncCommandException(
 				repositoryPath,
@@ -718,85 +713,7 @@ public sealed partial class SyncOrchestrator : ISyncOrchestrator, IDisposable
 				shouldPauseRepository: true);
 		}
 
-		var remoteConfigKey = BuildBranchConfigKey(branchName, "remote");
-		var remoteResult = await RunGitAsync(
-			repositoryPath,
-			["config", "--get", remoteConfigKey],
-			cancellationToken);
-		if (!remoteResult.IsSuccess)
-		{
-			if (remoteResult.IsMissingValue())
-			{
-				return null;
-			}
-
-			throw new SyncCommandException(
-				repositoryPath,
-				$"config --get {remoteConfigKey}",
-				BuildFailureReason(remoteResult),
-				startedAt,
-				shouldPauseRepository: true);
-		}
-
-		var remoteName = FirstNonEmptyLine(remoteResult.StandardOutput);
-		if (string.IsNullOrWhiteSpace(remoteName))
-		{
-			return null;
-		}
-
-		var mergeConfigKey = BuildBranchConfigKey(branchName, "merge");
-		var mergeResult = await RunGitAsync(
-			repositoryPath,
-			["config", "--get", mergeConfigKey],
-			cancellationToken);
-		if (!mergeResult.IsSuccess)
-		{
-			if (mergeResult.IsMissingValue())
-			{
-				return null;
-			}
-
-			throw new SyncCommandException(
-				repositoryPath,
-				$"config --get {mergeConfigKey}",
-				BuildFailureReason(mergeResult),
-				startedAt,
-				shouldPauseRepository: true);
-		}
-
-		var mergeTarget = NormalizeMergeTarget(FirstNonEmptyLine(mergeResult.StandardOutput) ?? string.Empty);
-		if (string.IsNullOrWhiteSpace(mergeTarget))
-		{
-			return null;
-		}
-
-		return new TrackingInfo(remoteName, mergeTarget);
-	}
-
-	private static string BuildBranchConfigKey(string branchName, string key)
-	{
-		return $"branch.{branchName}.{key}";
-	}
-
-	private static string NormalizeMergeTarget(string mergeTarget)
-	{
-		const string HeadsPrefix = "refs/heads/";
-		var normalized = mergeTarget.Trim();
-		return normalized.StartsWith(HeadsPrefix, StringComparison.OrdinalIgnoreCase)
-			? normalized[HeadsPrefix.Length..]
-			: normalized;
-	}
-
-	private static string? FirstNonEmptyLine(string value)
-	{
-		if (string.IsNullOrWhiteSpace(value))
-		{
-			return null;
-		}
-
-		return value
-			.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-			.FirstOrDefault(static line => !string.IsNullOrWhiteSpace(line));
+		return tracking.Target;
 	}
 
 	private void SetRepositoryState(string repositoryId, RepositorySyncState state)
@@ -1053,10 +970,6 @@ public sealed partial class SyncOrchestrator : ISyncOrchestrator, IDisposable
 		int FailureCount,
 		TimeSpan Delay,
 		bool ShouldNotify);
-
-	private sealed record TrackingInfo(
-		string RemoteName,
-		string MergeTarget);
 
 	private sealed class SyncCommandException : Exception
 	{

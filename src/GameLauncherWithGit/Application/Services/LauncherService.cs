@@ -293,7 +293,7 @@ public sealed class LauncherService : ILauncherService
 		localAheadCount = 0;
 		remoteAheadCount = 0;
 
-		var firstLine = FirstNonEmptyLine(output);
+		var firstLine = GitCommandResult.FirstNonEmptyLine(output);
 		if (string.IsNullOrWhiteSpace(firstLine))
 		{
 			return false;
@@ -350,23 +350,11 @@ public sealed class LauncherService : ILauncherService
 		return new LaunchResult(false, message);
 	}
 
-	private static string? FirstNonEmptyLine(string value)
-	{
-		if (string.IsNullOrWhiteSpace(value))
-		{
-			return null;
-		}
-
-		return value
-			.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-			.FirstOrDefault(static line => !string.IsNullOrWhiteSpace(line));
-	}
-
 	private async Task<PullExecutionResult> PullWithConfiguredTargetAsync(
 		string repositoryPath,
 		CancellationToken cancellationToken)
 	{
-		var pullTarget = await TryBuildPullCommandAsync(repositoryPath, cancellationToken);
+		var pullTarget = await GitTrackingReader.ReadAsync(_gitService.RunAsync, repositoryPath, cancellationToken);
 		if (pullTarget.IsDetachedHead)
 		{
 			_logger.LogWarning(
@@ -377,12 +365,12 @@ public sealed class LauncherService : ILauncherService
 				new GitCommandResult(1, string.Empty, "skip pull: detached HEAD"));
 		}
 
-		if (!string.IsNullOrWhiteSpace(pullTarget.FailureCommand) && pullTarget.FailureResult is not null)
+		if (pullTarget.Failure is { } failure)
 		{
-			return new PullExecutionResult(pullTarget.FailureCommand, pullTarget.FailureResult);
+			return new PullExecutionResult(failure.Command, failure.Result);
 		}
 
-		if (pullTarget.Arguments is null)
+		if (pullTarget.Target is not { } target)
 		{
 			_logger.LogInformation(
 				"Skip pull because upstream is not configured. repositoryPath={RepositoryPath}",
@@ -392,109 +380,15 @@ public sealed class LauncherService : ILauncherService
 				new GitCommandResult(0, "skip pull: no upstream", string.Empty));
 		}
 
-		var pullResult = await _gitService.RunAsync(repositoryPath, pullTarget.Arguments, cancellationToken);
-		return new PullExecutionResult(string.Join(' ', pullTarget.Arguments), pullResult);
+		string[] arguments = ["pull", "--rebase", "--autostash", target.RemoteName, target.MergeTarget];
+		var pullResult = await _gitService.RunAsync(repositoryPath, arguments, cancellationToken);
+		return new PullExecutionResult(string.Join(' ', arguments), pullResult);
 	}
 
-	private async Task<PullCommandBuildResult> TryBuildPullCommandAsync(
-		string repositoryPath,
-		CancellationToken cancellationToken)
-	{
-		var branchResult = await _gitService.RunAsync(repositoryPath, ["branch", "--show-current"], cancellationToken);
-		if (!branchResult.IsSuccess)
-		{
-			return PullCommandBuildResult.Failed("branch --show-current", branchResult);
-		}
-
-		var branchName = FirstNonEmptyLine(branchResult.StandardOutput);
-		if (string.IsNullOrWhiteSpace(branchName))
-		{
-			return PullCommandBuildResult.DetachedHead;
-		}
-
-		var remoteConfigKey = BuildBranchConfigKey(branchName, "remote");
-		var remoteResult = await _gitService.RunAsync(
-			repositoryPath,
-			["config", "--get", remoteConfigKey],
-			cancellationToken);
-		if (!remoteResult.IsSuccess)
-		{
-			if (remoteResult.IsMissingValue())
-			{
-				return PullCommandBuildResult.NoUpstream;
-			}
-
-			return PullCommandBuildResult.Failed(
-				$"config --get {remoteConfigKey}",
-				remoteResult);
-		}
-
-		var remoteName = FirstNonEmptyLine(remoteResult.StandardOutput);
-		if (string.IsNullOrWhiteSpace(remoteName))
-		{
-			return PullCommandBuildResult.NoUpstream;
-		}
-
-		var mergeConfigKey = BuildBranchConfigKey(branchName, "merge");
-		var mergeResult = await _gitService.RunAsync(
-			repositoryPath,
-			["config", "--get", mergeConfigKey],
-			cancellationToken);
-		if (!mergeResult.IsSuccess)
-		{
-			if (mergeResult.IsMissingValue())
-			{
-				return PullCommandBuildResult.NoUpstream;
-			}
-
-			return PullCommandBuildResult.Failed(
-				$"config --get {mergeConfigKey}",
-				mergeResult);
-		}
-
-		var mergeTarget = NormalizeMergeTarget(FirstNonEmptyLine(mergeResult.StandardOutput) ?? string.Empty);
-		if (string.IsNullOrWhiteSpace(mergeTarget))
-		{
-			return PullCommandBuildResult.NoUpstream;
-		}
-
-		return new PullCommandBuildResult(
-			["pull", "--rebase", "--autostash", remoteName, mergeTarget],
-			false,
-			null,
-			null);
-	}
 
 	private sealed record PullExecutionResult(
 		string Command,
 		GitCommandResult Result);
-
-	private sealed record PullCommandBuildResult(
-		IReadOnlyList<string>? Arguments,
-		bool IsDetachedHead,
-		string? FailureCommand,
-		GitCommandResult? FailureResult)
-	{
-		public static PullCommandBuildResult NoUpstream { get; } = new(null, false, null, null);
-		public static PullCommandBuildResult DetachedHead { get; } = new(null, true, null, null);
-
-		public static PullCommandBuildResult Failed(string command, GitCommandResult result) =>
-			new(null, false, command, result);
-	}
-
-	private static string BuildBranchConfigKey(string branchName, string key)
-	{
-		return $"branch.{branchName}.{key}";
-	}
-
-	private static string NormalizeMergeTarget(string mergeTarget)
-	{
-		const string HeadsPrefix = "refs/heads/";
-		var normalized = mergeTarget.Trim();
-		return normalized.StartsWith(HeadsPrefix, StringComparison.OrdinalIgnoreCase)
-			? normalized[HeadsPrefix.Length..]
-			: normalized;
-	}
 
 	private static bool IsUnbornBranchError(string detail)
 	{
