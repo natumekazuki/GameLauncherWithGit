@@ -1,12 +1,26 @@
 # シナリオ MCP
 
+## 利用開始
+
+既定では無効。Windows アプリを終了し、使用中のデータディレクトリを絶対パスで指定して、リポジトリのルートから次を実行する。データディレクトリはアプリの実行形態によって異なる。検証には[隔離したデータディレクトリ](../../README.md#windows-での-ui-確認)を使う。
+
+```powershell
+pwsh -File scripts/configure-scenario-mcp.ps1 -DataDirectory 'C:\path\to\app-data' -Action Enable
+```
+
+1. `scenario-mcp.json` が作成されたら、必要な権限のキーを選ぶ。全資料が不要なクライアントには `StructureKey` のみを設定する。スクリプトはキーを表示しない。
+2. アプリを起動し、クライアントに `http://127.0.0.1:47831/mcp`（ポート未変更時）と `Authorization: Bearer <選んだキー>` を設定する。Streamable HTTP と Bearer ヘッダーの手動設定に対応するクライアントが必要。OAuth 専用クライアントには対応しない。
+3. `scenario_games` で作品IDを調べ、`scenario_snapshot` で資料を読む。枝別の資料は[ブランチ別の記録を読む](#ブランチ別の記録を読む)を参照する。
+
+停止中に同じスクリプトを `-Action Rotate` で実行すると両キーを更新し、`-Action Disable` で無効化する。いずれも次回起動時に反映する。キーをプロンプト、コマンド履歴、リポジトリ、共有設定、問い合わせ記録に貼り付けない。
+
 ## 認証と二権限
 
 Windows アプリ内で公式 C# MCP SDK 2.4.0 の Streamable HTTP を使用する。`http://127.0.0.1:<Port>/mcp` の各 HTTP 要求に `Authorization: Bearer <APIキー>` が必要で、欠落・不正キーは 401。Host は loopback と実際の待受 port、Origin があれば同 port の loopback HTTP に限定する。CORS、外部待受、旧 SSE transport は提供しない。
 
 StructureKey はフロー構造・接続・出現位置・タグ・範囲・分類・画像一覧 metadata と区間集約の話者名/件数を返す。本文・抜粋・個別出現/graphの話者・画像本体・thumbnail は値のマスクではなく JSON property 自体を省く。FullKey は本文・個別話者と画像本体も取得できる。権限は毎要求のキーだけから決まり、tool 引数、URI、対象 ID、MCP session ID によって昇格しない。stateless のため権限を保持する session や再送 stream は作らない。構造キーによる本文・話者の検索は、一致有無から内容を推測できるため拒否する。
 
-これは API 経由の認可であり、同一ユーザーのファイル・shell・SSH 到達を隔離する仕組みではない。設定ファイルを読める者はキーを取得できる。鍵の配送やクライアント側の秘密保管はこのアプリの機能ではない。
+これは API 経由の認可であり、同一ユーザーのファイル・shell・SSH 到達を隔離する仕組みではない。設定ファイルを読める者はキーを取得できる。鍵の配送やクライアント側の秘密保管はこのアプリの機能ではない。OAuth discovery や認可サーバーも提供しない。
 
 ## 共通 snapshot と参照
 
@@ -36,13 +50,11 @@ resource template `scenario://material/{gameId}/{revision}/{matchingRevision}` �
 
 アプリのデータ directory に `scenario-mcp.json` がない場合は無効。`Enabled`、`Port`、`StructureKey`、`FullKey` を読み、二つの異なる 256-bit hexadecimal キーが揃う時だけ起動する。設定が不正または port を使用できない場合は MCP を起動せず、アプリ本体の起動は維持する。設定内容・HTTP header・秘密を console、log、エラー本文へ出力しない。
 
-`scripts/configure-scenario-mcp.ps1 -DataDirectory <絶対path> -Action Enable` で二つの暗号学的乱数キーを作成する。既存設定への上書きは拒否する。アプリを終了して `-Action Rotate` を使うと両キーを交換し、`-Action Disable` で無効化する。port を変える場合は Rotate の `-Port`、または停止中の設定編集を使用する。いずれも次のアプリ起動から有効。script はキーを表示しない。通常データ directory はアプリの実行形態で異なるため、使用中の directory を指定する。テストは `GAMELAUNCHER_DATA_DIRECTORY` による隔離先だけを使う。
-
-クライアントは Streamable HTTP と Bearer header の手動設定に対応するものを使う。接続 URL は `/mcp`、header は `Authorization: Bearer <選んだキー>`。キーを prompt、コマンド履歴、repository、共有設定、問い合わせ記録へ貼り付けない。OAuth discovery/認可サーバーは提供しないため、OAuth 専用クライアントには対応しない。全資料を読む必要のないクライアントには StructureKey のみを設定する。
+設定スクリプトは暗号学的乱数で二つのキーを作成する。`Enable` は既存設定への上書きを拒否する。ポートを変える場合は `Rotate` の `-Port`、または停止中の設定編集を使用する。
 
 アプリ起動から終了までの listener とし、トレイ終了では資料 store の終了前に要求受付を止める。window Destroying でも終了処理する。独立常駐 service、OS/network 設定変更は不要。
 
-Windows build/publish は .NET と ASP.NET Core runtime を self-contained で同梱する。配布先への追加 ASP.NET runtime 導入は不要になるが、容量増と runtime 更新時の再配布が伴う。[Windows 配布運用](windows-msix-keyvault-signing.md#5-運用上の注意)に従う。
+Windows での ASP.NET Core ランタイムの同梱・更新方針は[Windows 配布運用](windows-msix-keyvault-signing.md#5-運用上の注意)に従う。
 
 ## 一次資料
 
