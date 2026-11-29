@@ -238,7 +238,7 @@ public sealed partial class SyncOrchestrator
 		// Read the selected ref, not a second read of HEAD that could pick up a different branch.
 		string[] headCommand = ["rev-parse", "--verify", "--quiet", branch];
 		var head = await RunGitAsync(repositoryId, headCommand, token);
-		if (IsMissingGitConfigValue(head))
+		if (head.IsMissingValue())
 		{
 			work.Select(null);
 			return new(null, null, false);
@@ -397,7 +397,7 @@ public sealed partial class SyncOrchestrator
 	{
 		string[] command = boolean ? ["config", "--null", "--type=bool", "--get-all", key] : ["config", "--null", "--get-all", key];
 		var result = await RunGitAsync(repositoryId, command, token);
-		if (IsMissingGitConfigValue(result)) return [];
+		if (result.IsMissingValue()) return [];
 		RequireGitSuccess(repositoryId, command, result, startedAt);
 		return result.StandardOutput.EndsWith('\0') ? result.StandardOutput[..^1].Split('\0') : [result.StandardOutput];
 	}
@@ -433,7 +433,7 @@ public sealed partial class SyncOrchestrator
 			var validated = await RunGitAsync(repositoryId, ["check-ref-format", trackingRef], token);
 			if (!validated.IsSuccess) return null;
 			var symbolic = await RunGitAsync(repositoryId, ["symbolic-ref", "--quiet", "--no-recurse", trackingRef], token);
-			if (!IsMissingGitConfigValue(symbolic)) return null; // Do not write through a symbolic tracking ref.
+			if (!symbolic.IsMissingValue()) return null; // Do not write through a symbolic tracking ref.
 
 			var selected = await RunGitAsync(repositoryId, ["symbolic-ref", "--quiet", "HEAD"], token);
 			return selected.IsSuccess && FirstNonEmptyLine(selected.StandardOutput) == target.SourceRef

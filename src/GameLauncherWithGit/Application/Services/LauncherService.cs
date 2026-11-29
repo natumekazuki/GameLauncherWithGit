@@ -212,7 +212,7 @@ public sealed class LauncherService : ILauncherService
 					repositoryPath,
 					["commit", "-m", $"auto: save sync {timestamp}"],
 					cancellationToken);
-				if (!commitResult.IsSuccess && !IsNothingToCommit(commitResult))
+				if (!commitResult.IsSuccess && !commitResult.IsNothingToCommit())
 				{
 					return BuildFailureResult(repositoryPath, "commit -m", commitResult);
 				}
@@ -362,32 +362,6 @@ public sealed class LauncherService : ILauncherService
 			.FirstOrDefault(static line => !string.IsNullOrWhiteSpace(line));
 	}
 
-	private static bool IsNothingToCommit(GitCommandResult result)
-	{
-		var text = $"{result.StandardError}\n{result.StandardOutput}";
-		if (string.IsNullOrWhiteSpace(text))
-		{
-			return false;
-		}
-
-		return text.Contains("nothing to commit", StringComparison.OrdinalIgnoreCase)
-			|| text.Contains("no changes added to commit", StringComparison.OrdinalIgnoreCase)
-			|| text.Contains("作業ツリーはクリーン", StringComparison.OrdinalIgnoreCase)
-			|| text.Contains("コミットするものがありません", StringComparison.OrdinalIgnoreCase);
-	}
-
-	private static bool IsMissingGitConfigValue(GitCommandResult result)
-	{
-		if (result.IsSuccess)
-		{
-			return false;
-		}
-
-		return result.ExitCode == 1
-			&& string.IsNullOrWhiteSpace(result.StandardError)
-			&& string.IsNullOrWhiteSpace(result.StandardOutput);
-	}
-
 	private async Task<PullExecutionResult> PullWithConfiguredTargetAsync(
 		string repositoryPath,
 		CancellationToken cancellationToken)
@@ -445,7 +419,7 @@ public sealed class LauncherService : ILauncherService
 			cancellationToken);
 		if (!remoteResult.IsSuccess)
 		{
-			if (IsMissingGitConfigValue(remoteResult))
+			if (remoteResult.IsMissingValue())
 			{
 				return PullCommandBuildResult.NoUpstream;
 			}
@@ -468,7 +442,7 @@ public sealed class LauncherService : ILauncherService
 			cancellationToken);
 		if (!mergeResult.IsSuccess)
 		{
-			if (IsMissingGitConfigValue(mergeResult))
+			if (mergeResult.IsMissingValue())
 			{
 				return PullCommandBuildResult.NoUpstream;
 			}

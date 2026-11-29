@@ -644,7 +644,7 @@ public sealed partial class SyncOrchestrator : ISyncOrchestrator, IDisposable
 				repositoryPath,
 				["commit", "-m", $"auto: save sync {timestamp}"],
 				cancellationToken);
-			if (!commitResult.IsSuccess && !IsNothingToCommit(commitResult))
+			if (!commitResult.IsSuccess && !commitResult.IsNothingToCommit())
 			{
 				throw new SyncCommandException(
 					repositoryPath,
@@ -686,35 +686,9 @@ public sealed partial class SyncOrchestrator : ISyncOrchestrator, IDisposable
 			shouldPauseRepository);
 	}
 
-	private static bool IsNothingToCommit(GitCommandResult result)
-	{
-		var text = $"{result.StandardError}\n{result.StandardOutput}";
-		if (string.IsNullOrWhiteSpace(text))
-		{
-			return false;
-		}
-
-		return text.Contains("nothing to commit", StringComparison.OrdinalIgnoreCase)
-			|| text.Contains("no changes added to commit", StringComparison.OrdinalIgnoreCase)
-			|| text.Contains("作業ツリーはクリーン", StringComparison.OrdinalIgnoreCase)
-			|| text.Contains("コミットするものがありません", StringComparison.OrdinalIgnoreCase);
-	}
-
 	private static string BuildFailureReason(GitCommandResult result)
 	{
 		return result.GetFailureReason();
-	}
-
-	private static bool IsMissingGitConfigValue(GitCommandResult result)
-	{
-		if (result.IsSuccess)
-		{
-			return false;
-		}
-
-		return result.ExitCode == 1
-			&& string.IsNullOrWhiteSpace(result.StandardError)
-			&& string.IsNullOrWhiteSpace(result.StandardOutput);
 	}
 
 	private async Task<TrackingInfo?> TryGetTrackingInfoAsync(
@@ -751,7 +725,7 @@ public sealed partial class SyncOrchestrator : ISyncOrchestrator, IDisposable
 			cancellationToken);
 		if (!remoteResult.IsSuccess)
 		{
-			if (IsMissingGitConfigValue(remoteResult))
+			if (remoteResult.IsMissingValue())
 			{
 				return null;
 			}
@@ -777,7 +751,7 @@ public sealed partial class SyncOrchestrator : ISyncOrchestrator, IDisposable
 			cancellationToken);
 		if (!mergeResult.IsSuccess)
 		{
-			if (IsMissingGitConfigValue(mergeResult))
+			if (mergeResult.IsMissingValue())
 			{
 				return null;
 			}
