@@ -148,6 +148,30 @@ public sealed class SyncOrchestratorTests
         Assert.Equal(0, deps.HistoryCount);
     }
 
+    [Theory]
+    [InlineData(true, "branch --show-current", "detached HEAD")]
+    [InlineData(false, "config --get branch.test.merge", "config unreadable")]
+    public async Task TrackingLookupFailurePausesAutomaticSync(bool detached, string command, string reason)
+    {
+        var deps = new SyncDependencies
+        {
+            BranchResult = detached ? new(0, "", "") : null,
+            MergeConfigResult = new(1, "", "config unreadable")
+        };
+        var states = new RepositoryStateStore();
+        using var sync = CreateSync(deps, states);
+
+        deps.WatcherChanged(Repository);
+        (await deps.NextWaitAsync()).Release();
+        (await deps.NextFetchAsync()).Release();
+        var history = await deps.NextHistoryAsync();
+
+        Assert.Equal(RepositorySyncHistoryStatus.Paused, history.Status);
+        Assert.Equal(RepositorySyncState.ErrorPaused, states.GetStateOrDefault(Repository));
+        Assert.Equal(command, history.Command);
+        Assert.Contains(reason, history.Reason);
+    }
+
     private static SyncOrchestrator CreateSync(SyncDependencies deps, RepositoryStateStore states) =>
         new(states, deps, deps, deps, deps, deps, deps, deps, NullLogger<SyncOrchestrator>.Instance, deps.DelayAsync);
 
@@ -159,6 +183,8 @@ public sealed class SyncOrchestratorTests
         private readonly Channel<RepositorySyncHistoryItem> _history = Channel.CreateUnbounded<RepositorySyncHistoryItem>();
         private int _fetchCount, _waitCount, _historyCount;
         public bool ShouldConflict { get; set; }
+        public GitCommandResult? BranchResult { get; init; }
+        public GitCommandResult? MergeConfigResult { get; init; }
         public int FetchCount => Volatile.Read(ref _fetchCount);
         public int WaitCount => Volatile.Read(ref _waitCount);
         public int HistoryCount => Volatile.Read(ref _historyCount);
@@ -183,8 +209,9 @@ public sealed class SyncOrchestratorTests
 
             return arguments[0] switch
             {
-                "branch" => new(0, "test", ""),
-                "config" => new(0, arguments[2].EndsWith(".remote", StringComparison.Ordinal) ? "origin" : "refs/heads/test", ""),
+                "branch" => BranchResult ?? new(0, "test", ""),
+                "config" when arguments[2].EndsWith(".remote", StringComparison.Ordinal) => new(0, "origin", ""),
+                "config" => MergeConfigResult ?? new(0, "refs/heads/test", ""),
                 "pull" when ShouldConflict => new(1, "", "CONFLICT"),
                 "pull" or "add" or "status" or "push" => new(0, "", ""),
                 _ => throw new InvalidOperationException($"Unexpected Git command: {arguments[0]}")

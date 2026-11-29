@@ -30,6 +30,7 @@
     <Compile Include="../../src/GameLauncherWithGit/Application/Services/AppDataPaths.cs" Link="AppDataPaths.cs" />
     <Compile Include="../../src/GameLauncherWithGit/Application/Services/GameLibraryService.cs" Link="GameLibraryService.cs" />
     <Compile Include="../../src/GameLauncherWithGit/Application/Services/LauncherService.cs" Link="LauncherService.cs" />
+    <Compile Include="../../src/GameLauncherWithGit/Application/Services/GitTrackingReader.cs" Link="GitTrackingReader.cs" />
     <Compile Include="../../src/GameLauncherWithGit/Infrastructure/Abstractions/IGitService.cs" Link="IGitService.cs" />
     <Compile Include="../../src/GameLauncherWithGit/Infrastructure/Models/GitCommandResult.cs" Link="GitCommandResult.cs" />
     <Compile Include="../../src/GameLauncherWithGit/Infrastructure/Abstractions/ILocalSaveLinkOperator.cs" Link="ILocalSaveLinkOperator.cs" />
