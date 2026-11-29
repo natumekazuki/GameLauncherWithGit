@@ -291,7 +291,7 @@
             <div class="play-list-top">
                 @TextPagination(target)
                 <button type="button" class="scenario-action" @ref="_textToolsButton"
-                        popovertarget="play-text-tools" aria-haspopup="dialog">@(_unregisteredOnly ? "区間未登録" : "検索・区間")</button>
+                        popovertarget="play-text-tools" aria-haspopup="dialog">@CompactTextToolsLabel</button>
             </div>
         }
         <div id="play-text-tools" class="@(_compactLayout ? "play-row-actions play-compact-menu" : "play-text-tools")"

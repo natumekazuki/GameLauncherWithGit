@@ -19,6 +19,13 @@ public partial class PlayRecordingPanel
     private RangeReadingAnchor? _restoreRangeReadingAnchor;
     private string _textSearchInput = "", _speakerSearchInput = "";
     private string? _textSearch, _speakerSearch;
+    private string CompactTextToolsLabel => (_textSearch is not null || _speakerSearch is not null, _unregisteredOnly) switch
+    {
+        (true, true) => "検索中・未登録",
+        (true, false) => "検索適用中",
+        (false, true) => "区間未登録",
+        _ => "検索・区間"
+    };
     private long? _textRangeId;
     private ScenarioRangeFlowNode? _openedFlowRange;
     private bool HasTextRange => _textRangeId is not null || _openedFlowRange is not null;
