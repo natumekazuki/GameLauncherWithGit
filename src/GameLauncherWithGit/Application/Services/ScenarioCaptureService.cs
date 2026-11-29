@@ -551,6 +551,24 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
         }
     }
 
+    internal void StartRangeFromHistory(long recordId, long? sessionId, long version, CapturePosition start,
+        IReadOnlyList<CaptureRange> ranges)
+    {
+        lock (_gate)
+        {
+            if (ActiveRecordId != recordId || _session != sessionId || _operationVersion != version)
+                throw new CaptureRangeConflictException("記録先または記録状態が変わりました。本文を選び直してください。");
+            if (RangeStartRejection() is { } message) throw new CaptureRangeConflictException(message);
+            var tail = _lastBodyPosition!;
+            if (start.CompareTo(tail) >= 0)
+                throw new CaptureRangeConflictException("現在の末尾より前の本文を選んでください。");
+            if (ranges.FirstOrDefault(range => range.Intersects(start, tail)) is { } conflict)
+                throw new CaptureRangeConflictException($"この本文から現在の末尾までに登録済みの区間「{conflict.Name}」があります。");
+            _rangeStart = start;
+            _operationVersion++;
+        }
+    }
+
     public CaptureRangeSelection EndRange()
     {
         lock (_gate)

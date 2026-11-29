@@ -125,7 +125,7 @@ public sealed partial class SqliteGameLibraryStore
             // not its clips, canonical content, callback event, or punctuation. Classification splits have distinct item IDs.
             var dialogue = intersections.Select(x => x.Item).Where(x => x.Kind == CaptureKind.Dialogue)
                 .DistinctBy(x => x.Id).ToArray();
-            var speakers = dialogue.Where(x => !string.IsNullOrWhiteSpace(x.Speaker))
+            var speakers = dialogue.Where(x => !x.IsSpeakerUnsetDialogue)
                 .GroupBy(x => x.Speaker!, StringComparer.Ordinal).OrderBy(x => x.Key, StringComparer.Ordinal)
                 .Select(group => new ScenarioRangeSpeakerCount(group.Key, group.Count())).ToArray();
             return new ScenarioMaterialRange(range.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -133,7 +133,7 @@ public sealed partial class SqliteGameLibraryStore
                 intersections
                 .Select(x => new ScenarioOccurrenceRef(captureGameId, x.Item.SessionId, x.Item.Sequence,
                     x.Bounds.From, x.Bounds.To - x.Bounds.From)).ToArray(),
-                speakers, dialogue.Count(x => string.IsNullOrWhiteSpace(x.Speaker)));
+                speakers, dialogue.Count(x => x.IsSpeakerUnsetDialogue));
         })
             .Where(range => includeAllRanges || range.Spans.Count > 0).ToArray();
         var classifications = items.Where(x => x.LabelId is not null).GroupBy(x => x.LabelId!.Value)

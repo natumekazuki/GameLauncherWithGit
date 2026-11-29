@@ -14,5 +14,6 @@
     <ProjectReference Include="../../src/GameLauncherWithGit.PlayRecordingWeb/GameLauncherWithGit.PlayRecordingWeb.csproj" />
     <Compile Include="../../src/GameLauncherWithGit/Infrastructure/PlayRecordingWeb/*.cs" />
     <EmbeddedResource Include="../../src/GameLauncherWithGit/wwwroot/scenario-live-feed.js" LogicalName="PlayRecordingWeb.scenario-live-feed.js" />
+    <EmbeddedResource Include="../../src/GameLauncherWithGit/wwwroot/capture-speaker.js" LogicalName="PlayRecordingWeb.capture-speaker.js" />
   </ItemGroup>
 </Project>

@@ -54,6 +54,25 @@
     align-items: center;
 }
 
+.scenario-row-speaker-unset {
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    gap: .4rem;
+    color: #ffd18a;
+    font-size: .9rem;
+    font-weight: 600;
+}
+
+.scenario-row-speaker-unset::before {
+    content: "";
+    flex: none;
+    inline-size: .42em;
+    block-size: .42em;
+    border-radius: 50%;
+    background: currentColor;
+}
+
 .scenario-loading-label {
     position: absolute;
     inline-size: 1px;
@@ -78,7 +97,64 @@
 @keyframes scenario-loading-spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .scenario-loading-spinner { animation: none; } }
 
-/* Do not let a bounded tail replacement anchor to an older row before the shared JS can follow it. */
-[data-scenario-feed-pending] {
-    overflow-anchor: none;
+/* 本文と操作欄に必要な領域を確保し、画像には残りの領域だけを使う。 */
+.capture-occurrence-detail {
+    display: flex;
+    flex-direction: column;
+    block-size: 100%;
+    min-inline-size: 0;
+}
+.capture-occurrence-detail > * { flex: none; }
+.capture-occurrence-images {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+    gap: .25rem;
+}
+.capture-occurrence-detail > .capture-occurrence-images-ready { flex: 1 1 0; min-block-size: min-content; }
+.capture-occurrence-image-nav { flex: none; }
+.capture-occurrence-image {
+    position: relative;
+    flex: 1 1 0;
+    min-block-size: 2rem;
+    margin: 0;
+}
+.capture-occurrence-image img {
+    position: absolute;
+    inset: 0;
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: contain;
+}
+.capture-occurrence-images .scenario-loading-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+}
+.scenario-row-range {
+    display: flex;
+    align-items: center;
+    gap: .35em;
+    width: fit-content;
+    max-width: 100%;
+    margin-block-start: .2rem;
+    padding: .05rem .35rem;
+    border: 1px solid currentColor;
+    border-radius: .3rem;
+    color: inherit;
+    font-size: .85em;
+    overflow-wrap: anywhere;
+}
+
+.scenario-row-range svg {
+    width: 1em;
+    height: 1em;
+    flex: none;
+}
+
+.scenario-row-range > span {
+    min-width: 0;
 }

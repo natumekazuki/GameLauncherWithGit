@@ -201,17 +201,28 @@ public sealed partial class PlayRecordingOperations(ScenarioCaptureService captu
         return _pendingRange?.CaptureGameId == profileId ? _pendingRange : null;
     }
 
-    public Task StartRangeAsync(string gameId, PlayRecordingTarget expected) => ForGameAsync(gameId, expected, () => StartRangeCore(expected));
+    public Task StartRangeAsync(string gameId, PlayRecordingTarget expected, CaptureTextItem? first = null) =>
+        ForGameAsync(gameId, expected, () => StartRangeCoreAsync(expected, first));
     public Task<PlayRecordingRangeSelection> EndRangeAsync(string gameId, PlayRecordingTarget expected) =>
         ForGameAsync(gameId, expected, () => EndRangeCore(expected));
     public Task CancelRangeAsync(string gameId, PlayRecordingTarget expected) => ForGameAsync(gameId, expected, () => CancelRangeCore(expected));
 
-    private Task StartRangeCore(PlayRecordingTarget expected)
+    private async Task StartRangeCoreAsync(PlayRecordingTarget expected, CaptureTextItem? first)
     {
         RequireFormal(expected);
-        if (Pending(expected.HistoryRoot) is not null) throw new InvalidOperationException("終了位置を固定した区間を保存または取り消してください。");
-        capture.StartRange();
-        return Task.CompletedTask;
+        if (Pending(expected.HistoryRoot) is not null)
+            throw new CaptureRangeConflictException("終了位置を固定した区間を保存または取り消してください。");
+        if (first is null)
+        {
+            capture.StartRange();
+            return;
+        }
+        var row = await store.FindCaptureItemAsync(expected.HistoryRoot, first.Id);
+        if (row is null || row.SessionId != first.SessionId || row.Sequence != first.Sequence
+            || row.StartPosition.CompareTo(first.StartPosition) > 0 || row.EndPosition.CompareTo(first.EndPosition) < 0)
+            throw new CaptureRangeConflictException("正式記録中の記録先にある本文を選んでください。");
+        var ranges = await store.GetCaptureRangesAsync(expected.HistoryRoot);
+        capture.StartRangeFromHistory(expected.HistoryRoot, expected.SessionId, expected.Version, row.StartPosition, ranges);
     }
 
     private Task<PlayRecordingRangeSelection> EndRangeCore(PlayRecordingTarget expected)
@@ -348,10 +359,16 @@ public sealed partial class PlayRecordingOperations(ScenarioCaptureService captu
     internal Task<T> RunDesktopHistoryAsync<T>(PlayRecordingTarget expected, Func<long, Task<T>> action)
         => ForDesktopAsync(expected, true, () => action(expected.HistoryRoot));
 
-    internal Task RunDesktopHistoryAsync(PlayRecordingTarget expected, Func<long, Task> action)
-        => ForDesktopAsync(expected, true, () => action(expected.HistoryRoot));
+    /// <summary>履歴の書き込みに成功した後、区間の変更を既存の状態更新で知らせる。</summary>
+    internal Task RunDesktopHistoryAsync(PlayRecordingTarget expected, Func<long, Task> action, bool updatesRanges = false)
+        => ForDesktopAsync(expected, true, async () =>
+        {
+            await action(expected.HistoryRoot);
+            if (updatesRanges) capture.ChangeOperationVersion();
+        });
 
-    internal Task StartDesktopRangeAsync(PlayRecordingTarget expected) => ForDesktopAsync(expected, false, () => StartRangeCore(expected));
+    internal Task StartDesktopRangeAsync(PlayRecordingTarget expected, CaptureTextItem? first = null) =>
+        ForDesktopAsync(expected, false, () => StartRangeCoreAsync(expected, first));
     internal Task<PlayRecordingRangeSelection> EndDesktopRangeAsync(PlayRecordingTarget expected) => ForDesktopAsync(expected, false, () => EndRangeCore(expected));
     internal Task CancelDesktopRangeAsync(PlayRecordingTarget expected) => ForDesktopAsync(expected, false, () => CancelRangeCore(expected));
     internal Task CancelDesktopRangeAsync(PlayRecordingTarget expected, PlayRecordingRangeSelection selection) =>

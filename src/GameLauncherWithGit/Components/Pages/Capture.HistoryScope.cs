@@ -1,12 +1,14 @@
 using GameLauncherWithGit.Application.Models;
 using GameLauncherWithGit.Application.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.Logging;
 
 namespace GameLauncherWithGit.Components.Pages;
 
 public partial class Capture
 {
     [Inject] private ScenarioRecordTargetResolver HistoryResolver { get; set; } = default!;
+    [Inject] private ILogger<Capture> CaptureLogger { get; set; } = default!;
 
     // Identity of a particular display, not just its record ID: A → B → A must not revive A's old callbacks.
     private readonly record struct PlayBoundary(long Version, long? SessionId);
@@ -135,19 +137,25 @@ public partial class Capture
         previous?.Dispose();
     }
 
-    private async Task WithHistoryWriteAsync(DisplayedScope? expected, PlayRecordingTarget target, Func<long, Task> write)
+    private async Task WithHistoryWriteAsync(DisplayedScope? expected, PlayRecordingTarget target, Func<long, Task> write,
+        bool updatesRanges = false)
     {
         if (!IsDisplayed(expected) || target.HistoryRoot != expected!.RecordId) throw ScopeChanged();
         await RecordingOperations.RunDesktopHistoryAsync(target, recordId =>
         {
             if (!IsDisplayed(expected)) throw ScopeChanged();
             return write(recordId);
-        });
-        if (IsDisplayed(expected)) _flowNeedsReload = _flowGraph is not null;
+        }, updatesRanges);
+        if (IsDisplayed(expected))
+        {
+            // 次に描画するPCの操作にも、保存後の版を渡す。
+            if (updatesRanges) _snapshot = CaptureService.Snapshot;
+            _flowNeedsReload = _flowGraph is not null;
+        }
     }
 
-    private Task WriteHistoryAsync(PlayRecordingTarget target, Func<long, Task> write) =>
-        WithHistoryWriteAsync(_displayedScope, target, write);
+    private Task WriteHistoryAsync(PlayRecordingTarget target, Func<long, Task> write, bool updatesRanges = false) =>
+        WithHistoryWriteAsync(_displayedScope, target, write, updatesRanges);
 
     private Task ChangeHistoryScopeAsync(ChangeEventArgs e) => RunAsync(async () =>
     {
@@ -184,13 +192,28 @@ public partial class Capture
             : error ?? "現在のブランチを特定できません。ブランチを確認して再試行してください。";
         _exportFileScopeLabel = scope?.BranchRef is not null ? ExportBranchFileLabel(scope)
             : scope is not null && ShowHistoryScopes && _currentRecordId != _profileId ? "従来の記録" : null;
-        var boundary = TracksCurrentScope ? currentScope : default;
+        var boundary = TracksCurrentScope || chosen == current ? currentScope : default;
         if (!reload && (scope?.RecordId ?? 0) == _recordId && (scope is null || _displayedScope?.Boundary == boundary)) return;
 
         if (scope is not null && _recordId == scope.RecordId)
         {
             // Retire callbacks for the old session without losing the reader's filters or scroll position.
+            var previousPlay = _displayedScope?.Boundary.Play;
+            var endedHere = previousPlay is { SessionId: not null } previous && boundary.Play is { SessionId: null } currentPlay
+                && previous.Version == currentPlay.Version;
+            if (previousPlay != boundary.Play && !endedHere)
+            {
+                CloseEditors();
+                ClearRangeDraft();
+                ClearTextRange();
+                ClearDetail();
+                DiscardCorrection();
+                _selected.Clear();
+            }
+            if (_exportOpen) CloseEditors();
             _displayedScope = new(scope.RecordId, (++_viewSequence).ToString(System.Globalization.CultureInfo.InvariantCulture), boundary);
+            // 取得停止で確定できるようになるのは、すでにプレビューした削除対象だけ。別の出現には切り替えない。
+            if (endedHere && _rowDeletion is { } deletion) _rowDeletion = deletion with { Scope = _displayedScope };
             _rangeListsVersion = -1;
             return;
         }
@@ -200,8 +223,7 @@ public partial class Capture
             (++_viewSequence).ToString(System.Globalization.CultureInfo.InvariantCulture), boundary);
         if (_displayedScope is null) return;
         await LoadScopeListsAsync();
-        await LoadItemsAsync();
-        _scrollToEnd = true;
+        await LoadItemsAsync(scrollToEnd: true, initial: true);
     }
 
     private void ResetScopeContent()
@@ -233,13 +255,14 @@ public partial class Capture
         _screenshotCounts = null;
         _hasMore = false;
         _rangeId = 0;
+        _unregisteredOnly = false;
         ClearTextRange();
         _offset = 0;
         _selected.Clear();
         _filter = "all";
         _textSearchInput = _textSearch = _speakerSearchInput = _speakerSearch = "";
         _exportIncludeTags = _exportExcludeTags = [];
-        _following = true;
+        _latestPage = true;
         _pageCeiling = null;
     }
 
@@ -249,11 +272,21 @@ public partial class Capture
         if (expected is null) return;
         var ranges = await Store.GetCaptureRangesAsync(expected.RecordId);
         var tags = (await SceneStore.GetScenarioSceneFlowAsync(expected.RecordId)).Tags;
-        var speakers = await Store.GetGameCaptureSpeakersAsync(expected.RecordId);
+        var speakers = await ReadGameSpeakersAsync(expected.RecordId);
         if (!await CanPublishAsync(expected)) return;
         if (_flowGraph is not null && !_ranges.Select(RangeFlowIdentity).SequenceEqual(ranges.Select(RangeFlowIdentity)))
             _flowNeedsReload = true;
         (_ranges, _gameTags, _gameSpeakers) = (ranges, tags, speakers);
+    }
+
+    private async Task<IReadOnlyList<string>> ReadGameSpeakersAsync(long recordId)
+    {
+        try { return await Store.GetGameCaptureSpeakersAsync(recordId); }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            CaptureLogger.LogWarning("Capture speaker suggestions read failed ({ExceptionType}).", ex.GetType().Name);
+            return [];
+        }
     }
 
     private static (long Id, string Name, CapturePosition Start, CapturePosition End) RangeFlowIdentity(CaptureRange range) =>

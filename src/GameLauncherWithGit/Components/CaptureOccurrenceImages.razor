@@ -1,13 +1,17 @@
 @{
     // An empty gallery must not leave a layout item in the parent detail.
-    if (ImageCount == 0 && !ImagesLoading && ImageError is null && ImageSource is null)
+    if (!ImagesLoading && ImageError is null && ImageSource is null && ImageCount is not > 0)
     {
         return;
     }
 }
-<div class="capture-occurrence-images">
+<div class="capture-occurrence-images @(ImageSource is not null && !ImagesLoading ? "capture-occurrence-images-ready" : null)">
     @{ var key = Occurrence; }
-    @if (ImageCount is > 0)
+    @if (ImagesLoading)
+    {
+        <ScenarioLoading Label="画像を読み込み中…" />
+    }
+    else if (ImageCount is > 0)
     {
         <div class="capture-occurrence-image-nav" aria-label="画像の操作">
             @if (MoveImage.HasDelegate)
@@ -19,9 +23,10 @@
             {
                 <button type="button" class="scenario-action" aria-label="次の画像" disabled="@(Disabled || ImageIndex + 1 >= ImageCount)" @onclick="() => MoveImage.InvokeAsync((key, 1))"><CaptureIcon Name="Next" /></button>
             }
+            @Actions
         </div>
     }
-    @if (ImageError is not null)
+    @if (!ImagesLoading && ImageError is not null)
     {
         <div class="capture-occurrence-actions" role="status">
             <span>@ImageError</span>
@@ -31,15 +36,11 @@
             }
         </div>
     }
-    else if (ImageSource is { } source)
+    else if (!ImagesLoading && ImageSource is { } source)
     {
         <figure class="capture-occurrence-image">
             <img @key="(key, source)" src="@source" alt="この本文に対応するゲーム画面" @onerror="() => ImageDecodeFailed.InvokeAsync((key, source))" />
         </figure>
-    }
-    else if (ImagesLoading)
-    {
-        <ScenarioLoading Label="画像を読み込み中…" />
     }
 </div>
 
@@ -54,6 +55,7 @@
     [Parameter] public bool ImagesLoading { get; set; }
     [Parameter] public string? ImageError { get; set; }
     [Parameter] public bool Disabled { get; set; }
+    [Parameter] public RenderFragment? Actions { get; set; }
     [Parameter] public EventCallback<CaptureOccurrenceKey> RetryImages { get; set; }
     [Parameter] public EventCallback<(CaptureOccurrenceKey Occurrence, int Direction)> MoveImage { get; set; }
     [Parameter] public EventCallback<(CaptureOccurrenceKey Occurrence, string Source)> ImageDecodeFailed { get; set; }
