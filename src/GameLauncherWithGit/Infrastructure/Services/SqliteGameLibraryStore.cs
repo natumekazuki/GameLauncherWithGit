@@ -491,13 +491,11 @@ public sealed partial class SqliteGameLibraryStore : IGameLibraryStore, IReposit
 			await using var updateCommand = connection.CreateCommand();
 			updateCommand.CommandText = """
 				UPDATE Games
-				SET RelatedRepositoryPath = $relatedRepositoryPath,
-				    RelatedRepositoryPathsJson = $relatedRepositoryPathsJson
+				SET RelatedRepositoryPath = $relatedRepositoryPath
 				WHERE Id = $id;
 				""";
 			updateCommand.Parameters.AddWithValue("$id", update.Id);
 			updateCommand.Parameters.AddWithValue("$relatedRepositoryPath", update.RepositoryPath);
-			updateCommand.Parameters.AddWithValue("$relatedRepositoryPathsJson", SerializeLegacyRepositoryPaths(update.RepositoryPath));
 			await updateCommand.ExecuteNonQueryAsync(cancellationToken);
 		}
 	}
@@ -526,12 +524,13 @@ public sealed partial class SqliteGameLibraryStore : IGameLibraryStore, IReposit
 	{
 		await using var command = connection.CreateCommand();
 		command.Transaction = transaction;
+		// The original schema requires a non-null legacy column even when no legacy path is stored.
 		command.CommandText = """
 			INSERT INTO Games (
 			    Id, Title, ExecutablePath, RelatedRepositoryPath, RelatedRepositoryPathsJson, ThumbnailPath, LastPlayedAt, Status, IsPinned, CreatedAt, UpdatedAt
 			)
 			VALUES (
-			    $id, $title, $executablePath, $relatedRepositoryPath, $relatedRepositoryPathsJson, $thumbnailPath, $lastPlayedAt, $status, $isPinned, $createdAt, $updatedAt
+			    $id, $title, $executablePath, $relatedRepositoryPath, '', $thumbnailPath, $lastPlayedAt, $status, $isPinned, $createdAt, $updatedAt
 			)
 			""";
 		if (updateExisting)
@@ -555,7 +554,6 @@ public sealed partial class SqliteGameLibraryStore : IGameLibraryStore, IReposit
 		command.Parameters.AddWithValue("$title", game.Title);
 		command.Parameters.AddWithValue("$executablePath", game.ExecutablePath);
 		command.Parameters.AddWithValue("$relatedRepositoryPath", normalizedRepositoryPath ?? (object)DBNull.Value);
-		command.Parameters.AddWithValue("$relatedRepositoryPathsJson", SerializeLegacyRepositoryPaths(normalizedRepositoryPath));
 		command.Parameters.AddWithValue("$thumbnailPath", NormalizeThumbnailPath(game.ThumbnailPath) ?? (object)DBNull.Value);
 		command.Parameters.AddWithValue("$lastPlayedAt", game.LastPlayedAt?.ToString("O") ?? (object)DBNull.Value);
 		command.Parameters.AddWithValue("$status", (int)game.Status);
@@ -670,16 +668,6 @@ public sealed partial class SqliteGameLibraryStore : IGameLibraryStore, IReposit
 		{
 			return null;
 		}
-	}
-
-	private static string SerializeLegacyRepositoryPaths(string? repositoryPath)
-	{
-		if (string.IsNullOrWhiteSpace(repositoryPath))
-		{
-			return "[]";
-		}
-
-		return JsonSerializer.Serialize(new[] { repositoryPath }, JsonOptions);
 	}
 
 	private static string? NormalizeSingleRepositoryPath(string? repositoryPath)
