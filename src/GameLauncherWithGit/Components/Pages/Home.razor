@@ -217,6 +217,20 @@
             </div>
             <div class="dialog-body home-game-details">
                 <dl>
+                    <dt>最終プレイ</dt><dd>@FormatLastPlayed(selected.LastPlayedAt)</dd>
+                    <dt>現在の記録</dt><dd>@GetCurrentRecordingLabel(capture, selected.Id)</dd>
+                    <dt>次回起動時に記録</dt>
+                    <dd>
+                        @if (_selectedCapturePreferenceError is { } preferenceError)
+                        {
+                            <button type="button" class="secondary-button" aria-haspopup="dialog"
+                                    @onclick="() => OpenCapturePreferenceError(preferenceError)">設定を読み込めません</button>
+                        }
+                        else
+                        {
+                            @(_selectedCaptureEnabled is { } enabled ? enabled ? "ON" : "OFF" : "確認中…")
+                        }
+                    </dd>
                     <dt>Git状態</dt>
                     <dd class="@(showSyncProgressInGitRow ? "home-git-with-sync" : null)">
                         <span>@GetGitCardLabel(gitStatus)</span>
@@ -240,20 +254,6 @@
                     <dt>実行ファイル</dt><dd>@GetEditorSaveLinkPathLabel(selected.ExecutablePath)</dd>
                     <dt>関連リポジトリ</dt><dd>@GetEditorSaveLinkPathLabel(selected.RelatedRepositoryPath)</dd>
                     <dt>セーブリンク</dt><dd>@GetSaveLinkSummary(selected)</dd>
-                    <dt>最終プレイ</dt><dd>@FormatLastPlayed(selected.LastPlayedAt)</dd>
-                    <dt>現在の記録</dt><dd>@GetCurrentRecordingLabel(capture, selected.Id)</dd>
-                    <dt>次回起動時に記録</dt>
-                    <dd>
-                        @if (_selectedCapturePreferenceError is { } preferenceError)
-                        {
-                            <button type="button" class="secondary-button" aria-haspopup="dialog"
-                                    @onclick="() => OpenCapturePreferenceError(preferenceError)">設定を読み込めません</button>
-                        }
-                        else
-                        {
-                            @(_selectedCaptureEnabled is { } enabled ? enabled ? "ON" : "OFF" : "確認中…")
-                        }
-                    </dd>
                 </dl>
                 @if (HasThumbnail(selected) && GetThumbnailSource(selected) is not { DecodeFailed: false })
                 {
