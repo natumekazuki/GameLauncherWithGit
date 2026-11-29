@@ -160,6 +160,7 @@
                 }
                 <label class="capture-filter" title="区間"><CaptureIcon Name="Range" /><select aria-label="区間" value="@TextRangeChoice" @onchange="e => AtScopeAsync(displayedScope, () => ChangeRangeAsync(e))" disabled="@(_busy || displayedScope is null)">
                     <option value="0">全本文</option>
+                    <option value="@UnregisteredTextChoice">区間未登録</option>
                     @if (_observedTextInterval is not null) { <option value="@ObservedTextChoice">未設定区間</option> }
                     @foreach (var range in _ranges) { <option value="@range.Id">@RangeName(range)</option> }
                 </select></label>
@@ -189,7 +190,7 @@
                     }
                     else
                     {
-                        <button class="secondary-button capture-text-button" aria-pressed="@(_following && _offset == 0)" @onclick="() => AtScopeAsync(displayedScope, FollowAsync)" disabled="@(_busy || displayedScope is null || _selected.Count > 0 || _pickingRange)"><CaptureIcon Name="Follow" />最新へ</button>
+                        <button class="secondary-button capture-text-button" @onclick="() => AtScopeAsync(displayedScope, JumpToLatestAsync)" disabled="@(_busy || displayedScope is null)"><CaptureIcon Name="Follow" />最新へ</button>
                         <button class="secondary-button capture-icon-button" title="古い200件" aria-label="古い200件" @onclick="() => AtScopeAsync(displayedScope, NextAsync)" disabled="@(_busy || !_hasMore)"><CaptureIcon Name="Previous" /></button>
                         <button class="secondary-button capture-icon-button" title="新しい200件" aria-label="新しい200件" @onclick="() => AtScopeAsync(displayedScope, PreviousAsync)" disabled="@(_busy || _offset == 0)"><CaptureIcon Name="Next" /></button>
                     }
@@ -222,7 +223,7 @@
                             }
                             @if (!_flowOpen)
                             {
-                                <label><input type="checkbox" aria-label="表示分を選択" checked="@(_items.Count > 0 && _selected.Count == _items.Count)" @onchange="e => AtScope(displayedScope, () => SelectPage(e))" disabled="@(_busy || _items.Count == 0 || !CanEdit)" />表示分を選択</label>
+                                <label><input type="checkbox" aria-label="表示分を選択" checked="@(_items.Count > 0 && _items.All(item => _selected.ContainsKey(item.Id)))" @onchange="e => AtScope(displayedScope, () => SelectPage(e))" disabled="@(_busy || _items.Count == 0 || !CanEdit)" />表示分を選択</label>
                                 <span role="status">@_selected.Count 件選択</span>
                                 <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScope(displayedScope, () => OpenBulk())" disabled="@(_busy || !CanOperateOnSelection)"><CaptureIcon Name="BulkEdit" />一括修正</button>
                                 <button type="button" class="secondary-button capture-text-button" @onclick="() => AtScope(displayedScope, () => ClearSelection())" disabled="@(_busy || _selected.Count == 0)"><CaptureIcon Name="ClearSelection" />選択解除</button>
@@ -236,7 +237,7 @@
                                 <button type="button" class="secondary-button capture-text-button" aria-label="スクリーンショット設定" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenScreenshotSettings" disabled="@_busy"><CaptureIcon Name="Camera" />撮影設定</button>
                             }
                             <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenExtractionSettings" disabled="@_busy"><CaptureIcon Name="Settings" />抽出設定</button>
-                            @if (_observedTextInterval is null)
+                            @if (_observedTextInterval is null && !_unregisteredOnly)
                             {
                                 <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, OpenExportAsync)" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="Export" />書き出し</button>
                             }
@@ -280,6 +281,7 @@
             </div>
             <div class="capture-text-workspace @(_detailItem is not null ? "capture-text-with-detail" : "")" hidden="@_flowOpen">
             <div class="capture-feed" @ref="_feed" tabindex="0" aria-label="抽出本文" data-capture-scope="@displayedScope?.ViewKey"
+                data-scenario-feed-revision="@($"{displayedScope?.ViewKey}:{_livePageRevision}")"
                 data-capture-row-menu-blocked="@(_flowOpen || EditorOpen || _pickingRange || _busy ? "true" : "false")">
                 @if (_scopeError is not null)
                 {
@@ -299,12 +301,13 @@
                 @foreach (var item in _items)
                 {
                     var detailsSelected = _detailItem?.Id == item.Id;
-                    <article class="capture-item @(IsRangeEdge(item) || detailsSelected || _selected.Contains(item.Id) ? "capture-range-edge" : "")" @key="item.Id">
+                    <article class="capture-item @(IsRangeEdge(item) || detailsSelected || _selected.ContainsKey(item.Id) ? "capture-range-edge" : "")" @key="item.Id">
                         @if (_pickingRange)
                         {
                             <div class="capture-row-reading">
-                                @if (item.Speaker is not null) { <strong>@item.Speaker</strong> }
+                                <CaptureRowSpeaker Item="item" />
                                 <p>@item.Text</p>
+                                <CaptureRowRanges Ranges="RangesForRow(item)" />
                                 <CaptureImageCount Count="@ScreenshotCount(item)" Failed="@(_screenshotCountsError is not null)" />
                             </div>
                             <div class="capture-row-edge">
@@ -316,9 +319,10 @@
                         {
                             <button id="@RowDetailId(item)" type="button" class="capture-row-reading capture-row-select scenario-focus"
                                 data-capture-row="@item.Id" aria-haspopup="menu"
-                                aria-pressed="@detailsSelected" @onclick="() => AtScopeAsync(displayedScope, () => OpenRowDetailAsync(item))" disabled="@_busy">
-                                @if (item.Speaker is not null) { <strong>@item.Speaker</strong> }
+                                aria-pressed="@(detailsSelected ? "true" : "false")" @onclick="() => AtScopeAsync(displayedScope, () => OpenRowDetailAsync(item))" disabled="@_busy">
+                                <CaptureRowSpeaker Item="item" />
                                 <span>@item.Text</span>
+                                <CaptureRowRanges Ranges="RangesForRow(item)" />
                                 <CaptureImageCount Count="@ScreenshotCount(item)" Failed="@(_screenshotCountsError is not null)" />
                             </button>
                         }
@@ -330,19 +334,30 @@
             </div>
             @if (_detailItem is { } detail && _detailKey is { } key)
             {
+                var shownImage = DetailImage;
                 <aside class="capture-detail-pane scenario-focus @(_detailRangeEdit is null ? null : "capture-detail-editing-range")" @ref="_detailHost" tabindex="-1" @onkeydown="HandleDetailKey">
                     <CaptureOccurrenceDetail @key="key" RecordId="key.RecordId" Item="detail"
                         ImageCount="@(_detailImages?.Count ?? ScreenshotCount(detail))" ImageIndex="_detailImageIndex"
                         ImageSource="@_detailImageSource" ImageError="@_detailImageError" ImagesLoading="_detailImagesLoading" Disabled="_busy"
                         Close="CloseDetail" Edit="EditDetail" Copy="CopyDetailAsync" RetryImages="RetryDetailImagesAsync"
-                        MoveImage="MoveDetailImageAsync" ImageDecodeFailed="DetailDecodeFailed" />
+                        MoveImage="MoveDetailImageAsync" ImageDecodeFailed="DetailDecodeFailed">
+                        <ImageActions>
+                            @if (shownImage is not null && _detailImageSource is not null)
+                            {
+                                <button type="button" class="scenario-action capture-danger" disabled="@(_busy || EditorOpen)"
+                                        @onclick="() => OpenDetailImageDeletion(key, shownImage)">この画像を削除…</button>
+                            }
+                        </ImageActions>
+                        <ChildContent>
                         <div class="capture-detail-fields">
-                        <small class="capture-muted"><time datetime="@detail.ReceivedAt.ToString("O")">@detail.ReceivedAt.ToLocalTime().ToString("M/d HH:mm:ss")</time> · @(detail.LabelName ?? "未判定")</small>
-                        <div class="capture-operation-result" role="status">@_detailMessage</div>
+                        <div class="capture-detail-meta">
+                            <small class="capture-muted"><time datetime="@detail.ReceivedAt.ToString("O")">@detail.ReceivedAt.ToLocalTime().ToString("M/d HH:mm:ss")</time> · @(detail.LabelName ?? "未判定")</small>
+                            <span role="status">@_detailMessage</span>
+                        </div>
                         @if (_correctionOpen && _edit is { } editedItem)
                         {
                             <div class="capture-inline-edit" @ref="_correctionHost" tabindex="-1">
-                                @DialogFailure("訂正失敗")
+                                @if (_errorLabel != DetailLiveRangeFailureLabel) { @DialogFailure("訂正失敗") }
                                 <label>分類<select @bind="_editLabel" disabled="@_busy">
                                     <option value="0">未判定</option>
                                     @foreach (var label in ClassificationChoices(editedItem.LabelId ?? 0))
@@ -350,7 +365,8 @@
                                         <option value="@label.Id">@ClassificationChoiceName(label)</option>
                                     }
                                 </select></label>
-                                <label>話者<input @bind="_editSpeaker" @bind:event="oninput" disabled="@(_busy || IsNarration(_editLabel))" /></label>
+                                <CaptureSpeakerField @key="editedItem" Value="@_editSpeaker" Speakers="_gameSpeakers"
+                                    ValueChanged="value => EditDetailSpeaker(key, editedItem, value)" Disabled="@(_busy || IsNarration(_editLabel))" />
                                 <div class="capture-detail-actions">
                                     <button type="button" class="scenario-action" @onclick="DiscardCorrection" disabled="@_busy">訂正を取り消す</button>
                                     <button type="button" class="scenario-action scenario-action--primary" @onclick="() => AtScopeAsync(displayedScope, () => SaveEditAsync(displayedProfile))" disabled="@(_busy || !EditLabelChanged(editedItem) && !EditSpeakerChanged(editedItem))">訂正を保存</button>
@@ -358,11 +374,16 @@
                             </div>
                         }
                         <div class="capture-detail-actions">
-                            @if (_items.Any(item => item.Id == detail.Id) && CanEdit)
+                            @if (CanEdit && (_selected.ContainsKey(detail.Id) || _items.Any(item => item.Id == detail.Id)))
                             {
-                                <label><input type="checkbox" aria-label="この本文を選択" checked="@_selected.Contains(detail.Id)" @onchange="e => AtScope(displayedScope, () => SelectItem(detail.Id, e.Value is true))" disabled="@_busy" />一括操作の対象</label>
+                                <label><input type="checkbox" aria-label="この本文を選択" checked="@_selected.ContainsKey(detail.Id)" @onchange="e => AtScope(displayedScope, () => SetSelectedItem(detail, e.Value is true))" disabled="@_busy" />一括操作の対象</label>
                             }
                             <button type="button" class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => OpenPartitionAsync(detail))" disabled="@_busy">原文・分割</button>
+                            @if (_snapshot.Recording || _snapshot.Paused)
+                            {
+                                <button type="button" class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => StartLiveRangeFromDetailAsync(displayedLive, key, detail))" disabled="@_busy">この本文から区間を開始</button>
+                            }
+                            @if (_errorLabel == DetailLiveRangeFailureLabel) { @DialogFailure(DetailLiveRangeFailureLabel) }
                             @if (!ViewingLiveRecord || !_snapshot.Active)
                             {
                                 <button type="button" class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => CutHistoryOccurrenceAsync(displayedProfile, detail))" disabled="@_busy">ここから別経路</button>
@@ -394,6 +415,8 @@
                             </div>
                         }
                         </div>
+                        </ChildContent>
+                    </CaptureOccurrenceDetail>
                 </aside>
             }
             </div>
@@ -436,6 +459,7 @@
 
 @if (_historyDialog != HistoryDialog.None)
 {
+    var displayedImageDeletion = _detailImageDeletion;
     <div class="modal-backdrop"><section id="capture-editor" class="capture-dialog capture-history-dialog" role="dialog" aria-modal="true" aria-labelledby="capture-history-title">
         <header class="capture-dialog-header"><h2 id="capture-history-title">@HistoryDialogTitle</h2>@DialogFailure("履歴の操作失敗")<button class="secondary-button capture-icon-button" title="閉じる" aria-label="閉じる" @onclick="CloseEditors" disabled="@_busy"><CaptureIcon Name="Close" /></button></header>
         <div class="capture-dialog-body capture-history-body">
@@ -481,6 +505,11 @@
                 <p>この本文行を削除します。元に戻せません。</p>
                 <div class="capture-deletion-preview" aria-label="削除する本文行"><article><p>@rowDeletion.Target.Item.Text</p></article></div>
             }
+            else if (_historyDialog == HistoryDialog.DeleteImage && displayedImageDeletion is { } imageDeletion)
+            {
+                <p>この画像の添付を外します。同じ原文から分けた行にも反映されます。本文と、別の原文に付けた画像は残ります。</p>
+                <img class="capture-image-deletion-preview" src="@imageDeletion.Preview" alt="削除する添付画像" />
+            }
             else if (_historyDialog == HistoryDialog.DeleteSelected)
             {
                 <p>選択した本文を含む @_deletionTargets.Count 件の原文（本文 @(_deletionTargets.Sum(x => x.ItemCount)) 件）を削除します。</p>
@@ -517,7 +546,7 @@
             <button class="secondary-button" @onclick="CloseEditors" disabled="@_busy">@(_historyDialog == HistoryDialog.Manage ? "閉じる" : "キャンセル")</button>
             @if (_historyDialog != HistoryDialog.Manage)
             {
-                <button class="secondary-button capture-text-button capture-danger" @onclick="() => AtScopeAsync(displayedScope, () => displayedRowDeletion is { } row ? ConfirmRowDeletionAsync(row, displayedProfile) : ConfirmHistoryDeletionAsync(displayedProfile))" disabled="@(_busy || (_historyDialog != HistoryDialog.DeleteRange && HistoryCaptureActive))"><CaptureIcon Name="Trash" />@(_historyDialog == HistoryDialog.Clear ? "全履歴を消去" : "削除する")</button>
+                <button class="secondary-button capture-text-button capture-danger" @onclick="() => AtScopeAsync(displayedScope, () => ConfirmDisplayedHistoryDeletionAsync(displayedRowDeletion, displayedImageDeletion, displayedProfile))" disabled="@(_busy || (_historyDialog is not (HistoryDialog.DeleteRange or HistoryDialog.DeleteImage) && HistoryCaptureActive))"><CaptureIcon Name="Trash" />@(_historyDialog == HistoryDialog.Clear ? "全履歴を消去" : "削除する")</button>
             }
         </footer>
     </section></div>
@@ -717,11 +746,11 @@
     </section></div>
 }
 
-@if (_exportOpen)
+@if (_exportDraft is { } export)
 {
     <div class="modal-backdrop"><section id="capture-editor" class="capture-dialog" role="dialog" aria-modal="true" aria-labelledby="capture-export-title">
         <header class="capture-dialog-header"><h2 id="capture-export-title">書き出し</h2><div class="capture-dialog-feedback">@if (_error is { } exportError) { <CaptureFailureDetails Label="出力失敗" Detail="@exportError" /> }</div><button class="secondary-button capture-icon-button" title="キャンセル" aria-label="キャンセル" @onclick="CloseEditors" disabled="@_busy"><CaptureIcon Name="Close" /></button></header>
-        <p class="capture-export-scope">@ExportScope</p>
+        <p class="capture-export-scope">@export.Description</p>
         <fieldset class="capture-export-mode" disabled="@_busy">
             <legend>書き出し形式</legend>
             <label><input type="radio" name="capture-export-content" value="txt" checked="@(_exportFormat == ExportFormat.Text)" @onchange="() => _exportFormat = ExportFormat.Text" /><span>本文TXT</span></label>
@@ -734,7 +763,7 @@
             <CaptureTagsEditor Label="このタグの区間を除外" @bind-Tags="_exportExcludeTags" AvailableTags="AvailableRangeTags" AllowCreate="false" Disabled="_busy" />
             <p class="capture-muted">各欄はいずれかのタグに一致する区間が対象。重なる部分は除外を優先します。</p>
         }
-        <div class="capture-dialog-actions" aria-busy="@(_busy ? "true" : "false")"><button @ref="_exportSaveButton" class="launch-button capture-text-button" @onclick="() => AtScopeAsync(displayedScope, SaveExportAsync)" disabled="@_busy"><CaptureIcon Name="@(_exportFormat == ExportFormat.Text ? "Export" : "Archive")" />@(_exportFormat == ExportFormat.Text ? "TXTを保存" : "ZIPを保存")</button></div>
+        <div class="capture-dialog-actions" aria-busy="@(_busy ? "true" : "false")"><button @ref="_exportSaveButton" class="launch-button capture-text-button" @onclick="() => SaveExportAsync(export)" disabled="@_busy"><CaptureIcon Name="@(_exportFormat == ExportFormat.Text ? "Export" : "Archive")" />@(_exportFormat == ExportFormat.Text ? "TXTを保存" : "ZIPを保存")</button></div>
     </section></div>
 }
 
@@ -752,7 +781,7 @@
 
     private IReadOnlyDictionary<CaptureEventKey, int>? _screenshotCounts;
     private string? _screenshotCountsError;
-    private long _countsSavedCount;
+    private long _imageCountsRevision;
     private ScreenshotCleanupResult? _screenshotCleanup;
 
 
@@ -766,14 +795,15 @@
     private IReadOnlyList<CaptureProcess> _processes = [];
     private CaptureProfile? _profile;
     private long _profileId, _rangeId, _bulkLabel;
+    private bool _unregisteredOnly;
     private int _processId, _offset;
-    private bool _following = true, _busy, _loading = true, _split = true, _outside;
+    private bool _latestPage = true, _busy, _loading = true, _split = true, _outside;
     private string _filter = "all", _processSearch = "";
     private string _textSearchInput = "", _textSearch = "", _speakerSearchInput = "", _speakerSearch = "";
     private bool HasHistorySearch => _textSearch.Length > 0 || _speakerSearch.Length > 0;
     private bool HistorySearchPending => _textSearchInput.Trim() != _textSearch || _speakerSearchInput.Trim() != _speakerSearch;
     private bool _hasMore, _focusHistoryContent;
-    private enum HistoryDialog { None, Manage, DeleteRow, DeleteSelected, Clear, DeleteRange }
+    private enum HistoryDialog { None, Manage, DeleteRow, DeleteSelected, Clear, DeleteRange, DeleteImage }
     private HistoryDialog _historyDialog;
     private CaptureHistoryCounts _historyCounts = new(0, 0, 0);
     private IReadOnlyList<CaptureDeletionTarget> _deletionTargets = [];
@@ -781,17 +811,17 @@
     private string _managedRangeName = "";
     private string[] _managedRangeTags = [], _rangeTags = [], _exportIncludeTags = [], _exportExcludeTags = [];
     private enum ExportFormat { Text, Structure, Full }
-    private bool _exportOpen;
+    private ExportDraft? _exportDraft;
+    private bool _exportOpen => _exportDraft is not null;
+    private sealed record ExportDraft(DisplayedScope Scope, ScenarioArchiveSelection Selection, string Description,
+        string ProfileTitle, string? FileScopeLabel, string? RangeName);
     private ExportFormat _exportFormat;
     private bool _focusExportSave;
     private ElementReference _exportSaveButton;
     private string[] AvailableRangeTags => _gameTags.Select(x => x.Name).Concat(_ranges.SelectMany(x => x.Tags)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-    private string ExportScope => string.Join(" · ", new[] { ScopeTitle, _ranges.FirstOrDefault(x => x.Id == _rangeId) is { } range ? RangeName(range) : "全本文", _filter switch { "dialogue" => "セリフ", "narration" => "地の文", "none" => "未判定", _ => "分類すべて" } }
-        .Concat(_speakerSearch.Length > 0 ? [$"名前：{_speakerSearch}"] : Array.Empty<string>())
-        .Concat(_textSearch.Length > 0 ? [$"本文：{_textSearch}"] : Array.Empty<string>()));
     private bool HistoryCaptureActive => _recordId != 0 && CaptureService.Snapshot is { Active: true, RecordId: { } active } && active == _recordId;
     private string ManagedRangeDisplayName => _ranges.FirstOrDefault(x => x.Id == _managedRangeId) is { } range ? RangeName(range) : "";
-    private string HistoryDialogTitle => _historyDialog switch { HistoryDialog.Manage => "履歴管理", HistoryDialog.DeleteRow => "本文行を削除", HistoryDialog.DeleteSelected => "原文を削除", HistoryDialog.Clear => "全履歴を消去", _ => "区間を削除" };
+    private string HistoryDialogTitle => _historyDialog switch { HistoryDialog.Manage => "履歴管理", HistoryDialog.DeleteRow => "本文行を削除", HistoryDialog.DeleteSelected => "原文を削除", HistoryDialog.Clear => "全履歴を消去", HistoryDialog.DeleteImage => "添付画像を削除", _ => "区間を削除" };
     private string? _launchMessage, _message, _error, _errorLabel;
     private string? _initialError, _pollError;
     private string CaptureStatusLabel => ShortCaptureStatus(_snapshot.Status);
@@ -807,7 +837,8 @@
         if (_launchMessage is { } launch) yield return ("起動後警告", launch);
         if (_initialError is { } initial) yield return ("シナリオの取得失敗", initial);
         if (_pollError is { } poll) yield return ("取得状態の更新失敗", poll);
-        if (!EditorOpen && (_flowOpen || _detailRangeEdit is null || _errorLabel != DetailRangeFailureLabel) && _error is { } error)
+        if (!EditorOpen && (_flowOpen || _detailRangeEdit is null || _errorLabel != DetailRangeFailureLabel)
+            && (_flowOpen || _detailKey is null || _errorLabel != DetailLiveRangeFailureLabel) && _error is { } error)
             yield return (_errorLabel ?? (_flowOpen ? "経路の操作失敗" : _pickingRange ? "区間指定エラー" : "シナリオの操作失敗"), error);
         if (ViewingLiveRecord && _snapshot.Profile?.Id == _profileId && CaptureStatusLabel != _snapshot.Status) yield return (CaptureStatusLabel, _snapshot.Status);
         if (ViewingLiveRecord && Screenshots.Snapshot is { LastFailure: { } shot } screenshotStatus)
@@ -825,7 +856,8 @@
     private string _sourceSearch = "";
     private CaptureCandidate[]? _pausedCandidates;
     private readonly HashSet<string> _updatedSources = [];
-    private readonly HashSet<long> _selected = [];
+    // 新着で行がページ外に出ても選択した項目IDは保持する。一括書き込みには取得回IDも必要。
+    private readonly Dictionary<long, long> _selected = [];
     private readonly CancellationTokenSource _stop = new();
     private TaskCompletionSource? _pollComplete;
     private ElementReference _feed, _observedFeed, _rawInput, _initialRetry;
@@ -849,7 +881,6 @@
     private long _rangeListsVersion = -1;
     private string _rangeName = "";
     private bool EditorOpen => _savedScenes is not null || _independentFlowConfirm || _exportOpen || _screenshotSettingsOpen || _settingsOpen || _bulkOpen || _partition is not null || _rangeEditorOpen || _finishOpen || _historyDialog != HistoryDialog.None;
-    private bool FollowingView => !_flowOpen && _offset == 0 && !_pickingRange;
     private CapturePosition? _pageCeiling;
     private bool CanEdit => _rangeId == 0 && _observedTextInterval is null && !_pickingRange;
     private bool TextRangeValid => _rangeFirst is not null && _rangeLast is not null && _rangeFirst.StartPosition.CompareTo(_rangeLast.EndPosition) < 0;
@@ -876,7 +907,7 @@
     private IEnumerable<CaptureLabel> ClassificationChoices(long current) => FixedLabels.Concat(_labels.Where(x => x.Id == current && !FixedLabels.Any(y => y.Id == current)));
     private static string ClassificationChoiceName(CaptureLabel label) => label.Kind is CaptureKind.Dialogue or CaptureKind.Narration ? ClassificationName(label.Kind) : label.Name;
     private string EmptyMessage => SelectedGameTitle is null ? "ゲーム未選択"
-        : HasHistorySearch || _filter != "all" || _rangeId != 0 || _observedTextInterval is not null ? "条件に一致する本文はありません" : "保存された本文はありません";
+        : HasHistorySearch || _filter != "all" || _rangeId != 0 || _unregisteredOnly || _observedTextInterval is not null ? "条件に一致する本文はありません" : "保存された本文はありません";
     private static string CandidatePreview(string text) => string.Concat(text.Take(60)).ReplaceLineEndings(" ");
     private sealed class PartDraft { public string Text { get; set; } = ""; public long Label { get; set; } public string Speaker { get; set; } = ""; }
     protected override void OnInitialized()
@@ -915,18 +946,10 @@
             if (_observedFeed.Id is not null)
             {
                 await _module.InvokeVoidAsync("unobserveFeedCommands", _observedFeed);
-                await _liveFeedModule.InvokeVoidAsync("unobserve", _observedFeed);
             }
             _observedFeed = _feed;
-            _observedFeedScope = null;
             await _module.InvokeVoidAsync("observeFeedCommands", _feed, _self, _rowMenu);
-            _scrollToEnd ??= _following;
-        }
-        if (_observedFeedScope != _displayedScope?.ViewKey)
-        {
-            _observedFeedScope = _displayedScope?.ViewKey;
-            if (_observedFeedScope is { } viewKey) await _liveFeedModule.InvokeVoidAsync("observe", _feed, _self, viewKey);
-            else await _liveFeedModule.InvokeVoidAsync("unobserve", _feed);
+            _scrollToEnd ??= _latestPage;
         }
         if (!_flowOpen)
         {
@@ -972,7 +995,8 @@
             {
                 await InvokeAsync(async () =>
                 {
-                    if (_loading || _initialError is not null || _busy) return;
+                    if (_loading || _initialError is not null) return;
+                    if (_busy) { await TryReadLiveFeedAsync(); return; }
                     var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     _pollComplete = complete;
                     try { await PollSnapshotAsync(); _pollError = null; }
@@ -1002,7 +1026,7 @@
         await SynchronizeViewAsync();
         try { await RefreshRangeStateAsync(next); }
         catch (InvalidOperationException) when (CaptureService.Snapshot.OperationVersion != next.OperationVersion) { }
-        if (!_busy && !_readingLiveFeed && Screenshots.Snapshot.SavedCount != _countsSavedCount)
+        if (!_busy && !_readingLiveFeed && Screenshots.Snapshot.AttachmentRevision != _imageCountsRevision)
             await LoadScreenshotCountsAsync();
     }
     private async Task ReadRecordingStateAsync()
@@ -1016,7 +1040,7 @@
     private async Task SynchronizeViewAsync()
     {
         var play = CaptureService.CurrentPlayTarget;
-        if (_followPlaySelection && _following && TracksCurrentScope && !EditorOpen && _rangeSelection is null && _edit is null &&
+        if (_followPlaySelection && _latestPage && TracksCurrentScope && !EditorOpen && _rangeSelection is null && _edit is null &&
             play.Profile is { } active && active.Id != _profileId)
         {
             _profileId = active.Id;
@@ -1079,23 +1103,28 @@
             _restoreFocus = true;
         }
         if (_recordId == 0 || _rangeListsVersion == displayed.OperationVersion) return;
+        var priorRanges = _ranges;
         await LoadScopeListsAsync();
         _rangeListsVersion = displayed.OperationVersion;
+        if (_unregisteredOnly && !priorRanges.Select(RangeFlowIdentity).SequenceEqual(_ranges.Select(RangeFlowIdentity)))
+            await LoadItemsAsync();
     }
-    private async Task LoadItemsAsync()
+    private async Task LoadItemsAsync(bool? scrollToEnd = null, bool initial = false)
     {
         var expected = _displayedScope;
-        var ceiling = _following && _offset == 0 ? null : _pageCeiling;
-        var (version, revisions) = ReadFeedCheckpoint(expected);
+        var livePageRevision = _livePageRevision;
+        var ceiling = _latestPage && _offset == 0 ? null : _pageCeiling;
+        var body = CaptureService.LiveFeedVersion;
+        var speakers = CaptureService.LiveFeedSpeakerVersion;
         IReadOnlyList<CaptureTextItem> items;
         try
         {
             items = expected is null ? [] : await QueryItemsAsync(201, _offset, ceiling);
-            if (!await CanPublishAsync(expected)) return;
+            if (!await CanPublishAsync(expected) || livePageRevision != _livePageRevision) return;
         }
         catch (Exception ex)
         {
-            if (!IsDisplayed(expected)) return;
+            if (!IsDisplayed(expected) || livePageRevision != _livePageRevision) return;
             _itemsError = ex.Message;
             _items = [];
             _hasMore = false;
@@ -1104,10 +1133,18 @@
         }
         var hasMore = items.Count > 200;
         PublishItemPage(hasMore, hasMore ? items.Skip(1).ToArray() : items);
-        // An explicit latest read already contains at least the version present when that read began.
-        if (ceiling is null && _offset == 0 && !HasHistorySearch && _rangeId == 0 && _observedTextInterval is null && _filter == "all" &&
-            expected is not null && version is not null && CurrentLiveVersion(expected, version))
-            ConsumeFeedRevisions(revisions);
+        if (scrollToEnd is not null)
+        {
+            // 後から明示的に実行した読込が、それまでの末尾スクロールの対象だった更新を置き換える。
+            _liveFeedRender = null;
+            _scrollToEnd = scrollToEnd;
+        }
+        // 対象を開くと最初のページは表示されるが、以後の保存では末尾へのスクロールを別途要求する。
+        if (initial && expected is not null)
+        {
+            if (body is not null && CurrentLiveVersion(expected, body)) _renderedBodyRevision = body.Revision;
+            if (speakers is not null && CurrentLiveVersion(expected, speakers)) _renderedSpeakerRevision = speakers.Revision;
+        }
         await LoadScreenshotCountsAsync();
     }
 
@@ -1117,9 +1154,8 @@
         _itemsError = null;
         _hasMore = hasMore;
         _items = visible;
-        if (_items.LastOrDefault() is { } last && (_offset == 0 && (_following || _pageCeiling is null)))
+        if (_items.LastOrDefault() is { } last && (_offset == 0 && (_latestPage || _pageCeiling is null)))
             _pageCeiling = last.EndPosition;
-        if (_selected.Count > 0) _selected.IntersectWith(_items.Select(x => x.Id));
     }
     private int? ScreenshotCount(CaptureTextItem item) => _screenshotCounts is null ? null
         : _screenshotCounts.GetValueOrDefault(new(item.SessionId, item.Sequence));
@@ -1132,38 +1168,40 @@
         if (await CanPublishAsync(expected) && ReferenceEquals(items, _items)) ApplyScreenshotCounts(counts);
     }
 
-    private sealed record ItemScreenshotCounts(long SavedCount, IReadOnlyDictionary<CaptureEventKey, int>? Counts, string? Error);
+    private sealed record ItemScreenshotCounts(long Revision, IReadOnlyDictionary<CaptureEventKey, int>? Counts, string? Error);
 
     /// <summary>Reads only attachment counts for this page, without mutating the displayed page.</summary>
     private async Task<ItemScreenshotCounts> ReadScreenshotCountsAsync(long recordId, IReadOnlyList<CaptureTextItem> items)
     {
-        var savedCount = Screenshots.Snapshot.SavedCount;
+        var revision = Screenshots.Snapshot.AttachmentRevision;
         try
         {
             var counts = await ScreenshotStore.GetScreenshotCountsAsync(recordId, items.Select(x => new CaptureEventKey(x.SessionId, x.Sequence)).Distinct().ToArray());
-            return new(savedCount, counts, null);
+            return new(revision, counts, null);
         }
         catch (Exception ex)
         {
             // Text remains usable when its image counts cannot be read.
-            return new(savedCount, null, $"画像件数を取得できませんでした。更新して再試行してください：{ex.Message}");
+            return new(revision, null, $"画像件数を取得できませんでした。更新して再試行してください：{ex.Message}");
         }
     }
 
     private void ApplyScreenshotCounts(ItemScreenshotCounts counts)
     {
+        // 添付の変更より前に取得した最新ページで、変更前の画像件数を復元しない。
+        if (counts.Revision != Screenshots.Snapshot.AttachmentRevision) return;
         _screenshotCounts = counts.Counts;
         _screenshotCountsError = counts.Error;
-        if (counts.Error is null) _countsSavedCount = counts.SavedCount;
+        if (counts.Error is null) _imageCountsRevision = counts.Revision;
     }
     private Task<IReadOnlyList<CaptureTextItem>> QueryItemsAsync(int limit, int offset, CapturePosition? before)
     {
         // SQLite reads and substring matching must not block the UI while browsing large histories.
         var recordId = _recordId; var rangeId = _rangeId; var kind = FilterKind; var unclassified = _filter == "none";
-        var text = _textSearch; var speaker = _speakerSearch; var interval = _observedTextInterval;
+        var text = _textSearch; var speaker = _speakerSearch; var interval = _observedTextInterval; var unregistered = _unregisteredOnly;
         return Task.Run(() => Store.GetGameCaptureItemsAsync(recordId, limit, offset,
             unclassifiedOnly: unclassified, latest: true, rangeId: rangeId == 0 ? null : rangeId, kind: kind,
-            textSearch: text, speakerSearch: speaker, before: before, interval: interval));
+            textSearch: text, speakerSearch: speaker, before: before, interval: interval, unregisteredOnly: unregistered));
     }
     private Task SearchHistoryAsync() => RunAsync(async () =>
     {
@@ -1187,7 +1225,8 @@
     private void SetHistoryDialog(HistoryDialog dialog) { _historyDialog = dialog; _focusHistoryContent = true; }
     private Task SaveManagedRangeAsync(PlayRecordingTarget target) => RunAsync(async () =>
     {
-        await WriteHistoryAsync(target, recordId => Store.UpdateCaptureRangeAsync(recordId, _managedRangeId, _managedRangeName, _managedRangeTags));
+        await WriteHistoryAsync(target, recordId => Store.UpdateCaptureRangeAsync(recordId, _managedRangeId, _managedRangeName, _managedRangeTags),
+            updatesRanges: true);
         _ranges = await Store.GetCaptureRangesAsync(_recordId); LoadManagedRangeName();
     }, "区間の名前とタグを保存しました。");
     private Task PrepareClearHistoryAsync() => RunAsync(async () =>
@@ -1197,7 +1236,7 @@
     private Task OpenSelectedDeletionAsync() => RunAsync(async () =>
     {
         if (!CanOperateOnSelection) return;
-        _deletionTargets = await Store.GetCaptureDeletionTargetsAsync(_recordId, _selected.ToArray());
+        _deletionTargets = await Store.GetCaptureDeletionTargetsAsync(_recordId, _selected.Keys.ToArray());
         if (_deletionTargets.Count == 0) return;
         _historyDialog = HistoryDialog.DeleteSelected; _focusEditor = true;
     });
@@ -1213,6 +1252,8 @@
             return;
         }
         await RecordingOperations.FinishDesktopAsync(expected); _snapshot = CaptureService.Snapshot;
+        // 共通の操作検証が古い表示を無効にする前に、取得が停止した回を照合する。
+        await RefreshScopeAsync();
         _historyCounts = await Store.GetCaptureHistoryCountsAsync(_recordId);
         _focusHistoryContent = true;
     }, "取得を停止しました。ゲームは実行中のままです。");
@@ -1236,10 +1277,10 @@
                     if (_rangeId == _managedRangeId) _rangeId = 0;
                     _message = "区間を削除しました。本文は保持しています。"; break;
             }
-        });
+        }, updatesRanges: _historyDialog is HistoryDialog.Clear or HistoryDialog.DeleteRange);
         _offset = 0; _selected.Clear(); ClearTextRange(); CloseEditors();
         _ranges = await Store.GetCaptureRangesAsync(_recordId);
-        await LoadItemsAsync(); _scrollToEnd = false;
+        await LoadItemsAsync(scrollToEnd: false);
     });
     private Task RetryScreenshotCleanupAsync() => RunAsync(async () =>
     {
@@ -1256,9 +1297,13 @@
     }, refreshScope: false);
     private Task ChangeRangeAsync(ChangeEventArgs e) => RunAsync(async () =>
     {
-        if (!long.TryParse(e.Value?.ToString(), out var rangeId) || rangeId != 0 && !_ranges.Any(range => range.Id == rangeId)) return;
+        var unregistered = e.Value?.ToString() == UnregisteredTextChoice;
+        var rangeId = 0L;
+        if (!unregistered && (!long.TryParse(e.Value?.ToString(), out rangeId)
+            || rangeId != 0 && !_ranges.Any(range => range.Id == rangeId))) return;
         _observedTextInterval = null;
         _rangeId = rangeId;
+        _unregisteredOnly = unregistered;
         await ReloadFilteredItemsAsync();
     });
     private Task FilterAsync(ChangeEventArgs e) => RunAsync(async () =>
@@ -1271,18 +1316,16 @@
     {
         _offset = 0; _pageCeiling = null;
         _selected.Clear();
-        await LoadItemsAsync();
-        _scrollToEnd = true;
+        await LoadItemsAsync(scrollToEnd: true);
     }
     private Task PreviousAsync() => RunAsync(async () =>
     {
-        _following = false;
+        _latestPage = false;
         _offset = Math.Max(0, _offset - 200); _selected.Clear();
-        await LoadItemsAsync();
-        _scrollToEnd = false;
+        await LoadItemsAsync(scrollToEnd: false);
         _focusFeed = _itemsError is null;
     });
-    private Task NextAsync() => RunAsync(async () => { _following = false; _offset += 200; _selected.Clear(); await LoadItemsAsync(); _scrollToEnd = false; });
+    private Task NextAsync() => RunAsync(async () => { _latestPage = false; _offset += 200; _selected.Clear(); await LoadItemsAsync(scrollToEnd: false); });
     private Task RefreshAsync() => RunAsync(() => _flowOpen ? LoadFlowAsync() : LoadItemsAsync());
     private Task RetryItemsAsync() => RunAsync(async () =>
     {
@@ -1336,17 +1379,45 @@
     {
         if (!TextRangeValid) return;
         await WriteHistoryAsync(target, recordId => Store.CreateIndependentScenarioFlowAsync(recordId, _rangeFirst!.StartPosition, _rangeLast!.EndPosition));
-        CloseEditors(); ClearTextRange(); _flowOpen = true; _following = false; await LoadFlowAsync();
+        CloseEditors(); ClearTextRange(); _flowOpen = true; await LoadFlowAsync();
     });
-    private Task FollowAsync() => RunAsync(async () =>
+    /// <summary>新着本文の保存を待たず、最新ページへ移動する。</summary>
+    private Task JumpToLatestAsync() => RunAsync(async () =>
+    {
+        ResetLiveTextQuery();
+        await LoadItemsAsync(scrollToEnd: true);
+    });
+    /// <summary>入力済みの検索語や本文への操作を維持し、未絞り込みの最新ページを表示する。</summary>
+    private void ResetLiveTextQuery()
     {
         _offset = 0; _pageCeiling = null;
-        _following = true;
-        await LoadItemsAsync();
-        _scrollToEnd = true;
-    });
+        _latestPage = true;
+        _textSearch = _speakerSearch = "";
+        _rangeId = 0;
+        _unregisteredOnly = false;
+        _observedTextInterval = null;
+        _filter = "all";
+    }
     private Task StartLiveRangeAsync(PlayRecordingTarget expected) => RunAsync(async () =>
     { await RecordingOperations.StartDesktopRangeAsync(expected); _snapshot = CaptureService.Snapshot; }, failureLabel: "区間開始失敗");
+    private Task StartLiveRangeFromDetailAsync(PlayRecordingTarget expected, CaptureOccurrenceKey key, CaptureTextItem item) =>
+        RunAsync(async () =>
+        {
+            if (!IsDetailCurrent(key) || _detailItem?.Id != item.Id) return;
+            if (!ViewingLiveRecord || key.RecordId != expected.HistoryRoot)
+                throw new CaptureRangeConflictException("正式記録中の作品・記録先にある本文を選んでください。");
+            if (_rangeSelection is not null)
+                throw new CaptureRangeConflictException("区間草稿を保存または取り消してください。");
+            await RecordingOperations.StartDesktopRangeAsync(expected, item);
+            _snapshot = CaptureService.Snapshot;
+        }, failureLabel: DetailLiveRangeFailureLabel);
+
+    private IEnumerable<CaptureRange> RangesForRow(CaptureTextItem item)
+    {
+        var start = item.StartPosition;
+        var end = item.EndPosition;
+        return _ranges.Where(range => range.Intersects(start, end));
+    }
     private Task EndLiveRangeAsync(PlayRecordingTarget expected) => RunAsync(async () =>
     {
         _pendingLiveRange = await RecordingOperations.EndDesktopRangeAsync(expected);
@@ -1363,16 +1434,16 @@
     }, "区間指定を破棄しました。", failureLabel: "区間破棄失敗");
     private Task ToggleTextRange() => RunAsync(() =>
     {
-        _pickingRange = !_pickingRange; _selected.Clear(); _following = false;
+        _pickingRange = !_pickingRange; _selected.Clear();
         if (!_pickingRange) _rangeFirst = _rangeLast = null;
         return Task.CompletedTask;
     });
     private void ClearTextRange() { _rangeFirst = _rangeLast = null; _pickingRange = false; }
     private Task ClearTextRangeAsync() => RunAsync(() => { ClearTextRange(); return Task.CompletedTask; });
-    private void PickRangeStart(CaptureTextItem item) { _rangeFirst = item; _following = false; ValidateTextRange(); }
+    private void PickRangeStart(CaptureTextItem item) { _rangeFirst = item; ValidateTextRange(); }
     private void PickRangeEnd(CaptureTextItem item)
     {
-        _rangeLast = item; _following = false;
+        _rangeLast = item;
         ValidateTextRange();
     }
     private void ValidateTextRange()
@@ -1443,6 +1514,7 @@
             _message = $"区間「{name}」を保存し、記録を終了しました。";
         }
         await LoadScopeListsAsync();
+        if (_unregisteredOnly) await LoadItemsAsync();
     }, failureLabel: "区間の保存・終了失敗");
 
     /// <summary>A retained draft is writable only in its original record and session.</summary>
@@ -1485,8 +1557,18 @@
         _candidateKey = _snapshot.Candidates.FirstOrDefault()?.Source.Key ?? ""; _processId = _snapshot.Process?.Id ?? 0;
         _pausedCandidates = null; _sourceSearch = ""; FindProcesses();
     }
-    private void SelectItem(long id, bool selected) { if (selected) _selected.Add(id); else _selected.Remove(id); _following = false; }
-    private void SelectPage(ChangeEventArgs e) { _selected.Clear(); if (e.Value is true) _selected.UnionWith(_items.Select(x => x.Id)); _following = false; }
+    /// <summary>表示中の行だけ選択状態を変え、別ページで選択した行は維持する。</summary>
+    private void SelectPage(ChangeEventArgs e)
+    {
+        // このチェックボックスが対象とするのは表示中の行だけ。
+        foreach (var item in _items) SetSelectedItem(item, e.Value is true);
+    }
+    /// <summary>ページ外に出た項目を操作するために必要な取得回IDを保持する。</summary>
+    private void SetSelectedItem(CaptureTextItem item, bool selected)
+    {
+        if (selected) _selected[item.Id] = item.SessionId;
+        else _selected.Remove(item.Id);
+    }
     private Task BulkLabelAsync(PlayRecordingTarget target) => ApplyBulkAsync(target,
         (sessionId, ids) => Store.SetCaptureLabelsAsync(sessionId, ids, _bulkLabel == 0 ? null : _bulkLabel),
         count => $"{count}件の分類を変更しました。");
@@ -1496,12 +1578,13 @@
     private Task ApplyBulkAsync(PlayRecordingTarget target, Func<long, long[], Task> apply, Func<int, string> success) => RunAsync(async () =>
     {
         if (!_bulkOpen || !CanOperateOnSelection) return;
-        var targets = _items.Where(x => _selected.Contains(x.Id)).ToArray();
+        var targets = _selected.ToArray();
         if (targets.Length == 0) return;
         await WriteHistoryAsync(target, async _ =>
         {
-            foreach (var group in targets.GroupBy(x => x.SessionId))
-                await apply(group.Key, group.Select(x => x.Id).ToArray());
+            // 現在のページに残っている行ではなく、明示的に選択した項目IDを使う。
+            foreach (var group in targets.GroupBy(x => x.Value))
+                await apply(group.Key, group.Select(x => x.Key).ToArray());
         });
         _selected.Clear(); CloseEditors(); await LoadItemsAsync();
         _message = success(targets.Length);
@@ -1629,7 +1712,7 @@
     });
     private Task OpenPartitionAsync(CaptureTextItem item) => RunAsync(async () =>
     {
-        _partition = item; _following = false;
+        _partition = item;
         _focusEditor = true;
         var original = (await Store.GetCaptureItemsAsync(item.SessionId, 0)).Where(x => x.Sequence == item.Sequence).ToArray();
         _boundaries.Clear(); _boundaries.AddRange(original.SkipLast(1).Select(x => x.Start + x.Length));
@@ -1656,10 +1739,11 @@
     private void CloseEditors()
     {
         _rowDeletion = null;
+        _detailImageDeletion = null;
         // The popover item is hidden by the time its dialog receives focus.
         _restoreToolsFocus |= _exportOpen || _savedScenes is not null;
         _savedScenes = null;
-        CancelWindowPick(); _rangeEditorOpen = _finishOpen = false; _finishTarget = null; _error = null; _independentFlowConfirm = false; _exportOpen = false; _screenshotSettingsOpen = false; _pausedCandidates = null; _partition = null; _settingsOpen = false; _bulkOpen = false; _historyDialog = HistoryDialog.None; _deletionTargets = []; _restoreFocus = true;
+        CancelWindowPick(); _rangeEditorOpen = _finishOpen = false; _finishTarget = null; _error = null; _independentFlowConfirm = false; _exportDraft = null; _screenshotSettingsOpen = false; _pausedCandidates = null; _partition = null; _settingsOpen = false; _bulkOpen = false; _historyDialog = HistoryDialog.None; _deletionTargets = []; _restoreFocus = true;
     }
     [JSInvokable] public void CloseEditorFromKeyboard(string? viewKey)
     {
@@ -1689,42 +1773,60 @@
     }
 
     /// <summary>Opens the common export form with the structure-only format selected.</summary>
-    private Task OpenExportAsync() => RunAsync(async () =>
+    private Task OpenExportAsync()
     {
-        if (_profile is null || _observedTextInterval is not null) return;
-        _ranges = await Store.GetCaptureRangesAsync(_recordId);
-        _exportIncludeTags = _exportIncludeTags.Intersect(AvailableRangeTags, StringComparer.Ordinal).ToArray();
-        _exportExcludeTags = _exportExcludeTags.Intersect(AvailableRangeTags, StringComparer.Ordinal).ToArray();
-        _exportFormat = ExportFormat.Structure;
-        _exportOpen = true; _focusEditor = true;
-    }, failureLabel: "出力準備失敗");
+        if (_profile is not { } profile || _displayedScope is not { } scope || _observedTextInterval is not null || _unregisteredOnly)
+            return Task.CompletedTask;
+        // RunAsync の最初の await より前に適用中の条件を控える。新着で背後の一覧の条件が解除されることがある。
+        var selection = new ScenarioArchiveSelection(RangeId: _rangeId == 0 ? null : _rangeId,
+            UnclassifiedOnly: _filter == "none", Kind: FilterKind, TextSearch: _textSearch, SpeakerSearch: _speakerSearch);
+        var range = _ranges.FirstOrDefault(x => x.Id == selection.RangeId);
+        var classification = selection.UnclassifiedOnly ? "未判定"
+            : selection.Kind is { } kind ? ClassificationName(kind) : "分類すべて";
+        var description = string.Join(" · ", new[] { ScopeTitle, range is not null ? RangeName(range) : "全本文", classification }
+            .Concat(_speakerSearch.Length > 0 ? [$"名前：{_speakerSearch}"] : Array.Empty<string>())
+            .Concat(_textSearch.Length > 0 ? [$"本文：{_textSearch}"] : Array.Empty<string>()));
+        var draft = new ExportDraft(scope, selection, description, profile.Title, _exportFileScopeLabel, range?.Name);
+
+        return RunAsync(async () =>
+        {
+            var ranges = await Store.GetCaptureRangesAsync(scope.RecordId);
+            await RequireCurrentScopeAsync(scope);
+            _ranges = ranges;
+            _exportIncludeTags = _exportIncludeTags.Intersect(AvailableRangeTags, StringComparer.Ordinal).ToArray();
+            _exportExcludeTags = _exportExcludeTags.Intersect(AvailableRangeTags, StringComparer.Ordinal).ToArray();
+            _exportFormat = ExportFormat.Structure;
+            _exportDraft = draft; _focusEditor = true;
+        }, failureLabel: "出力準備失敗");
+    }
 
     /// <summary>Sends the selected format through the existing scoped TXT or archive writer.</summary>
-    private Task SaveExportAsync() => RunAsync(async () =>
+    private Task SaveExportAsync(ExportDraft draft)
     {
-        if (_profile is not { } profile || !_exportOpen || _observedTextInterval is not null) return;
-        try { await WriteExportAsync(_exportFormat, profile.Title); }
-        finally { _focusExportSave = _exportOpen; }
-    }, failureLabel: "出力失敗");
+        if (!ReferenceEquals(draft, _exportDraft) || !IsDisplayed(draft.Scope)) return Task.CompletedTask;
+        var format = _exportFormat;
+        var selection = draft.Selection with { IncludeTags = _exportIncludeTags.ToArray(), ExcludeTags = _exportExcludeTags.ToArray() };
+        return RunAsync(async () =>
+        {
+            if (!ReferenceEquals(draft, _exportDraft)) return;
+            try { await WriteExportAsync(draft, format, selection); }
+            finally { _focusExportSave = ReferenceEquals(draft, _exportDraft); }
+        }, failureLabel: "出力失敗");
+    }
 
     /// <summary>Writes the applied history selection to a new file after revalidating its scope.</summary>
-    private async Task WriteExportAsync(ExportFormat exportFormat, string profileTitle)
+    private async Task WriteExportAsync(ExportDraft draft, ExportFormat exportFormat, ScenarioArchiveSelection selection)
     {
-        var expected = _displayedScope;
-        var recordId = _recordId;
-        var scopeTitle = _exportFileScopeLabel;
-        var rangeName = _ranges.FirstOrDefault(x => x.Id == _rangeId)?.Name;
+        var recordId = draft.Scope.RecordId;
         // Both ZIP modes keep the existing access-level mapping and selection.
         var archive = exportFormat != ExportFormat.Text;
         var accessLevel = exportFormat == ExportFormat.Full ? ScenarioMaterialAccessLevel.Full : ScenarioMaterialAccessLevel.Structure;
-        var selection = new ScenarioArchiveSelection(RangeId: _rangeId == 0 ? null : _rangeId,
-            UnclassifiedOnly: _filter == "none", Kind: FilterKind, TextSearch: _textSearch, SpeakerSearch: _speakerSearch,
-            IncludeTags: _exportIncludeTags.ToArray(), ExcludeTags: _exportExcludeTags.ToArray());
         var format = archive ? accessLevel == ScenarioMaterialAccessLevel.Structure ? "構造情報ZIP" : "完全版ZIP" : "本文TXT";
         var folder = await Picker.PickFolderPathAsync($"{format}の保存先フォルダを選択");
         if (folder is null) return;
-        await RequireCurrentScopeAsync(expected);
-        var title = string.Concat(string.Join("-", new[] { profileTitle, scopeTitle, rangeName }.OfType<string>())
+        await RequireCurrentScopeAsync(draft.Scope);
+        if (!ReferenceEquals(draft, _exportDraft)) return;
+        var title = string.Concat(string.Join("-", new[] { draft.ProfileTitle, draft.FileScopeLabel, draft.RangeName }.OfType<string>())
             .Select(x => Path.GetInvalidFileNameChars().Contains(x) ? '_' : x));
         var modeSuffix = archive ? accessLevel == ScenarioMaterialAccessLevel.Structure ? "-structure" : "-full" : "";
         var path = Path.Combine(folder, $"{title}{modeSuffix}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.{(archive ? "zip" : "txt")}");
@@ -1747,7 +1849,7 @@
         CancelWindowPick(); _stop.Cancel();
         ReleaseHistoryObservation();
         if (_module is not null) { try { if (_observedFeed.Id is not null) await _module.InvokeVoidAsync("unobserveFeedCommands", _observedFeed); await _module.DisposeAsync(); } catch (JSDisconnectedException) { } }
-        if (_liveFeedModule is not null) { try { if (_observedFeed.Id is not null) await _liveFeedModule.InvokeVoidAsync("unobserve", _observedFeed); await _liveFeedModule.DisposeAsync(); } catch (JSDisconnectedException) { } }
+        if (_liveFeedModule is not null) { try { await _liveFeedModule.DisposeAsync(); } catch (JSDisconnectedException) { } }
         _self?.Dispose(); _stop.Dispose();
     }
 }

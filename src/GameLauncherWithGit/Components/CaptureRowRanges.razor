@@ -1,0 +1,10 @@
+@using GameLauncherWithGit.Application.Models
+
+@foreach (var range in Ranges)
+{
+    <span class="scenario-row-range" @key="range.Id"><CaptureIcon Name="Range" /><span>区間：@range.Name</span></span>
+}
+
+@code {
+    [Parameter, EditorRequired] public IEnumerable<CaptureRange> Ranges { get; set; } = [];
+}

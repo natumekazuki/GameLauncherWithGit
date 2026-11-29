@@ -87,7 +87,8 @@ public sealed partial class SqliteGameLibraryStore
         if (start.CompareTo(end) >= 0) throw new ArgumentException("開始より後の終了位置を選んでください。");
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
-        await using var transaction = connection.BeginTransaction();
+        // 書き込みロックを先に取り、重複確認と登録の間に別の登録を挟ませない。
+        await using var transaction = connection.BeginTransaction(deferred: false);
         foreach (var position in new[] { start, end })
         {
             if (await CaptureOwnerAsync(connection, transaction, position.SessionId) != profileId)
@@ -109,6 +110,15 @@ public sealed partial class SqliteGameLibraryStore
             """, ("$game", profileId), ("$ss", start.SessionId), ("$sq", start.Sequence), ("$so", start.Offset),
             ("$es", end.SessionId), ("$eq", end.Sequence), ("$eo", end.Offset));
         if ((long)(await exists.ExecuteScalarAsync())! == 0) throw new ArgumentException("本文を含む区間を選んでください。");
+        await using var conflict = CaptureCommand(connection, transaction, """
+            SELECT Name FROM CaptureRanges WHERE CaptureGameId=$game
+            AND (StartSessionId,StartSequence,StartOffset)<($es,$eq,$eo)
+            AND (EndSessionId,EndSequence,EndOffset)>($ss,$sq,$so)
+            ORDER BY Id LIMIT 1
+            """, ("$game", profileId), ("$ss", start.SessionId), ("$sq", start.Sequence), ("$so", start.Offset),
+            ("$es", end.SessionId), ("$eq", end.Sequence), ("$eo", end.Offset));
+        if (await conflict.ExecuteScalarAsync() is string existing)
+            throw new CaptureRangeConflictException($"登録済みの区間「{existing}」と重なるため保存できません。");
         await using var save = CaptureCommand(connection, transaction, """
             INSERT INTO CaptureRanges(CaptureGameId,Name,StartSessionId,StartSequence,StartOffset,EndSessionId,EndSequence,EndOffset)
             VALUES($game,$name,$ss,$sq,$so,$es,$eq,$eo) RETURNING Id
@@ -240,7 +250,8 @@ public sealed partial class SqliteGameLibraryStore
     /// <summary>Reads a page from the whole record, a saved range, or a temporary interval; search sees the clipped text.</summary>
     public async Task<IReadOnlyList<CaptureTextItem>> GetGameCaptureItemsAsync(long profileId, int limit = 200, int offset = 0,
         long? labelId = null, bool unclassifiedOnly = false, bool latest = false, long? rangeId = null, CaptureKind? kind = null,
-        string? textSearch = null, string? speakerSearch = null, CapturePosition? before = null, CaptureRangeSelection? interval = null)
+        string? textSearch = null, string? speakerSearch = null, CapturePosition? before = null, CaptureRangeSelection? interval = null,
+        bool unregisteredOnly = false)
     {
         if (limit < 0 || offset < 0) throw new ArgumentOutOfRangeException(nameof(limit));
         if (interval is not null && (rangeId is not null || interval.CaptureGameId != profileId || interval.Start.CompareTo(interval.End) >= 0))
@@ -263,11 +274,16 @@ public sealed partial class SqliteGameLibraryStore
              JOIN CaptureSessions s ON s.Id=i.SessionId
              WHERE s.CaptureGameId=$game AND ($label IS NULL OR l.Id=$label) AND ($unclassified=0 OR l.Id IS NULL)
              AND ($kind IS NULL OR l.Kind=$kind)
+             AND ($unregistered=0 OR NOT EXISTS(
+                 SELECT 1 FROM CaptureRanges r WHERE r.CaptureGameId=s.CaptureGameId
+                 AND (r.StartSessionId,r.StartSequence,r.StartOffset)<(i.SessionId,i.ReceiveSequence,i.StartUtf16+i.LengthUtf16)
+                 AND (r.EndSessionId,r.EndSequence,r.EndOffset)>(i.SessionId,i.ReceiveSequence,i.StartUtf16)))
              AND ($beforeSession IS NULL OR (i.SessionId,i.ReceiveSequence,i.StartUtf16)<($beforeSession,$beforeSequence,$beforeOffset))
              AND ($range=0 OR ((i.SessionId,i.ReceiveSequence,i.StartUtf16+i.LengthUtf16)>($ss,$sq,$so)
                  AND (i.SessionId,i.ReceiveSequence,i.StartUtf16)<($es,$eq,$eo)))
             """ + $" ORDER BY i.SessionId{order},i.ReceiveSequence{order},i.StartUtf16{order} LIMIT $limit OFFSET $offset",
             ("$game", profileId), ("$label", labelId), ("$unclassified", unclassifiedOnly), ("$kind", kind is null ? null : (int)kind), ("$range", start is null ? 0 : 1),
+            ("$unregistered", unregisteredOnly),
             ("$ss", start?.SessionId ?? 0), ("$sq", start?.Sequence ?? 0), ("$so", start?.Offset ?? 0),
             ("$es", end?.SessionId ?? 0), ("$eq", end?.Sequence ?? 0), ("$eo", end?.Offset ?? 0),
             ("$beforeSession", before?.SessionId), ("$beforeSequence", before?.Sequence), ("$beforeOffset", before?.Offset),

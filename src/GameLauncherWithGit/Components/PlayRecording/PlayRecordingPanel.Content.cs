@@ -6,7 +6,7 @@ namespace GameLauncherWithGit.Components.PlayRecording;
 public partial class PlayRecordingPanel
 {
     private const int TextPageSize = 24;
-    private bool _latest = true, _pickingRange;
+    private bool _latest = true, _pickingRange, _unregisteredOnly;
     private bool _textError, _rangesError, _galleryError, _pathsError, _scenesError;
     private bool _textLoading, _rangesLoading, _galleryLoading, _scenesLoading;
     private int _galleryIndex;
@@ -15,6 +15,8 @@ public partial class PlayRecordingPanel
     private CapturePosition? _nextBefore;
     private CapturePosition? _pausedBefore;
     private double? _readingPosition, _restoreReadingPosition;
+    private sealed record RangeReadingAnchor(string ItemId, double Offset, double ScrollTop);
+    private RangeReadingAnchor? _restoreRangeReadingAnchor;
     private string _textSearchInput = "", _speakerSearchInput = "";
     private string? _textSearch, _speakerSearch;
     private long? _textRangeId;
@@ -65,6 +67,7 @@ public partial class PlayRecordingPanel
 
     private void ResetTextPages()
     {
+        _restoreRangeReadingAnchor = null;
         _olderPages.Clear();
         _nextBefore = null;
         _pausedBefore = null;
@@ -72,21 +75,25 @@ public partial class PlayRecordingPanel
 
     private Task OpenRangeAsync(DisplayTarget target, long rangeId) => ReadForDisplayedTargetAsync(target, async () =>
     {
-        await OpenTextViewAsync(false, rangeId);
+        await CloseCompactTextToolsAsync();
+        await OpenTextViewAsync(rangeId);
         _savedRangesOpen = false;
         FreezeTextPage();
         FocusAfterRender(FocusTarget.Text);
     });
 
-    /// <summary>Explicitly resumes the live tail without clearing the current search.</summary>
-    private Task FollowLatestAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
+    /// <summary>選択した本文出現を変えず、明示操作で未絞り込みの最新ページへ移動する。</summary>
+    private Task JumpToLatestAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
     {
-        await OpenTextViewAsync(true, null);
+        await CloseCompactTextToolsAsync();
+        ResetLiveTextQuery();
+        await LoadTextAsync();
+        if (!IsWorkspaceCurrent(target)) return;
         _scrollToLatest = true;
     });
 
-    /// <summary>Switches from the latest page to a held cursor for search, ranges or earlier pages.</summary>
-    private void StopFollowing()
+    /// <summary>次の本文保存まで、明示的にページを移動するときのカーソルを固定する。</summary>
+    private void HoldPageCursor()
     {
         if (!_latest) return;
         _latest = false;
@@ -95,22 +102,49 @@ public partial class PlayRecordingPanel
     }
 
     /// <summary>Anchors the first page so that retries and editing do not jump to newer rows.</summary>
-    private void FreezeTextPage() => _pausedBefore ??= _textItems?.LastOrDefault()?.EndPosition;
+    private void FreezeTextPage()
+    {
+        if (!_latest) _pausedBefore ??= _textItems?.LastOrDefault()?.EndPosition;
+    }
+
+    /// <summary>適用中の条件だけを変え、入力済みの検索語・選択した出現・編集中の項目は維持する。</summary>
+    private void ResetLiveTextQuery()
+    {
+        _latest = true;
+        _textRangeId = null;
+        _unregisteredOnly = false;
+        _openedFlowRange = null;
+        _textSearch = _speakerSearch = null;
+        _readingPosition = _restoreReadingPosition = null;
+        _scrollToLatest = false;
+        ResetTextPages();
+    }
 
     /// <summary>Applies a new search without replacing the recording target or creating another view.</summary>
     private Task SearchTextsAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
     {
+        await CloseCompactTextToolsAsync();
         _textSearch = Optional(_textSearchInput);
         _speakerSearch = Optional(_speakerSearchInput);
-        await OpenTextViewAsync(false, _textRangeId, _openedFlowRange);
+        await OpenTextViewAsync(_textRangeId, _openedFlowRange, _unregisteredOnly);
         FreezeTextPage();
     });
 
-    private async Task OpenTextViewAsync(bool latest, long? rangeId, ScenarioRangeFlowNode? flowRange = null)
+    private Task ToggleUnregisteredAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
     {
+        await CloseCompactTextToolsAsync();
+        await OpenTextViewAsync(null, unregisteredOnly: !_unregisteredOnly);
+        FreezeTextPage();
+        FocusAfterRender(FocusTarget.Text);
+    });
+
+    private async Task OpenTextViewAsync(long? rangeId, ScenarioRangeFlowNode? flowRange = null, bool unregisteredOnly = false)
+    {
+        _pendingTail = null;
         _pane = Pane.Text;
-        _latest = latest;
+        _latest = false;
         _textRangeId = rangeId;
+        _unregisteredOnly = unregisteredOnly;
         _openedFlowRange = flowRange;
         _readingPosition = null;
         _restoreReadingPosition = null;
@@ -123,16 +157,31 @@ public partial class PlayRecordingPanel
         await LoadTextAsync();
     }
 
-    private Task PageTextAsync(DisplayTarget target, int direction) => ReadForDisplayedTargetAsync(target, async () =>
+    private Task PageTextAsync(DisplayTarget target, bool older) => ReadForDisplayedTargetAsync(target, async () =>
     {
-        if (direction > 0 && _nextBefore is { } older) _olderPages.Add(older);
-        else if (direction < 0 && _olderPages.Count > 0) _olderPages.RemoveAt(_olderPages.Count - 1);
+        if (older && _nextBefore is { } beforeOlderPage) _olderPages.Add(beforeOlderPage);
+        else if (!older && _olderPages.Count > 0) _olderPages.RemoveAt(_olderPages.Count - 1);
         else return;
-        StopFollowing();
+        HoldPageCursor();
+        _pendingTail = null;
+        _restoreRangeReadingAnchor = null;
         _textItems = null;
         CloseTextEditor();
+        var before = _livePageRevision;
         await LoadTextAsync();
+        if (_compactLayout && before == _livePageRevision) _restoreReadingPosition = 0;
     });
+
+    private async Task ToggleRangePickAsync(DisplayTarget target)
+    {
+        if (ControlsDisabled || !IsWorkspaceCurrent(target)) return;
+        ToggleRangePick();
+        if (_compactLayout)
+        {
+            await CloseCompactTextToolsAsync();
+            FocusAfterRender(FocusTarget.Text);
+        }
+    }
 
     private void ToggleRangePick()
     {
@@ -200,9 +249,26 @@ public partial class PlayRecordingPanel
     private void ReturnFromGallery()
     {
         if (_galleryItem is { } item) FocusAfterRender(FocusTarget.GalleryButton, item.Id);
-        _restoreReadingPosition = _readingPosition;
         CloseTextEditor();
         CloseGallery();
+    }
+
+    /// <summary>狭幅の全画面詳細から現在の最新ページへ戻る。</summary>
+    private Task CloseGalleryAsync(DisplayTarget target)
+    {
+        if (ControlsDisabled || !IsWorkspaceCurrent(target)) return Task.CompletedTask;
+        ReturnFromGallery();
+        if (!_compactLayout) return Task.CompletedTask;
+        FocusAfterRender(FocusTarget.Text);
+        return JumpToLatestAsync(target);
+    }
+
+    private Task HandleGalleryKeyAsync(DisplayTarget target, Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args)
+    {
+        if (args.Key != "Escape" || args.IsComposing) return Task.CompletedTask;
+        if (_detailRangeEdit is null) return CloseGalleryAsync(target);
+        HandleEscape(target, args, CloseDetailRangeEdit);
+        return Task.CompletedTask;
     }
 
     /// <summary>Opens the controlled detail for one occurrence; only this surface loads image bodies.</summary>
@@ -238,8 +304,12 @@ public partial class PlayRecordingPanel
         _imageCounts?.TryGetValue(new(item.SessionId, item.Sequence), out var count) == true ? count : null;
 
     /// <summary>Returns saved ranges intersecting the selected UTF-16 text slice.</summary>
-    private IEnumerable<CaptureRange> RangesFor(CaptureTextItem item) =>
-        _ranges?.Where(range => item.EndPosition.CompareTo(range.Start) > 0 && item.StartPosition.CompareTo(range.End) < 0) ?? [];
+    private IEnumerable<CaptureRange> RangesFor(CaptureTextItem item)
+    {
+        var start = item.StartPosition;
+        var end = item.EndPosition;
+        return _ranges?.Where(range => range.Intersects(start, end)) ?? [];
+    }
 
     private bool CanPageGallery(int direction) =>
         _galleryImages is { } images && _galleryIndex + direction >= 0 && _galleryIndex + direction < images.Count;

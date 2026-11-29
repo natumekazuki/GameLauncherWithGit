@@ -26,22 +26,21 @@
 .play-view[hidden] { display:none; }
 .play-view > .play-panel { flex:1 1 auto; display:flex; flex-direction:column; overflow:auto; }
 .play-text-work { flex:1 1 auto; min-height:7rem; min-width:0; display:grid; grid-template-columns:minmax(0,1fr); position:relative; }
-.play-text-scroll { min-width:0; min-height:0; overflow:auto; }
+.play-text-scroll { min-width:0; min-height:0; overflow:auto; overflow-anchor:none; }
 .play-detail { min-width:0; min-height:0; padding:.65rem; overflow:auto; background:var(--scenario-surface); border:1px solid var(--scenario-border); border-radius:.5rem; }
-.play-detail ::deep .capture-occurrence-detail { display:grid; gap:.65rem; }
+.play-detail ::deep .capture-occurrence-detail { gap:.65rem; }
 .play-detail ::deep .capture-occurrence-heading,
 .play-shell ::deep .capture-occurrence-actions,
 .play-shell ::deep .capture-occurrence-image-nav { display:flex; align-items:center; flex-wrap:wrap; gap:.45rem; }
 .play-detail ::deep .capture-occurrence-heading { justify-content:space-between; }
 .play-detail ::deep .capture-occurrence-text { white-space:pre-wrap; }
-.play-shell ::deep .capture-occurrence-images { display:grid; min-width:0; gap:.45rem; }
-.play-shell ::deep .capture-occurrence-image { margin:0; }
-.play-shell ::deep .capture-occurrence-image img { display:block; max-width:100%; max-height:64dvh; object-fit:contain; }
 .play-detail-range { display:grid; gap:.45rem; justify-items:start; border-top:1px solid var(--scenario-border); padding-block-start:.55rem; }
 .play-detail-range > .play-stack { inline-size:100%; }
 .play-search { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; align-items:center; gap:.375rem; }
 .play-record-root { margin-inline-end:auto; }
 .play-header { margin-block-end: 1rem; }
+.play-header[hidden], .play-nav-line[hidden] { display:none; }
+.play-text-tools { display:contents; }
 .play-toolbar, .play-actions, .play-nav { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .play-toolbar { justify-content: space-between; }
 .play-panel, .play-shell ::deep .range-editor { padding:.875rem; background:var(--scenario-surface); border:1px solid var(--scenario-border); border-radius:.65rem; min-width:0; }
@@ -111,18 +110,6 @@
 .play-controls { position:sticky; top:0; z-index:1; align-self:start; background:var(--scenario-background); }
 .play-controls > .play-panel { max-height: 47dvh; overflow: auto; }
 
-@media (max-width: 47.99rem) {
-    /* Leave room for the actual tail below the pinned controls at phone heights. */
-    .play-controls > .play-panel { max-height: clamp(11rem, calc(100dvh - 27rem), 47dvh); }
-    .play-body ::deep :is(input, select, button, a, [tabindex]) { scroll-margin-block-start: clamp(12rem, calc(100dvh - 26rem), 48dvh); }
-}
-
-@media (max-width: 47.99rem) and (max-height: 35rem) {
-    .play-controls { position: static; }
-    .play-controls > .play-panel { max-height: none; overflow: visible; }
-    .play-body ::deep :is(input, select, button, a, [tabindex]) { scroll-margin-block-start: .75rem; }
-}
-
 @media (min-width: 48rem) {
     .play-workspace { grid-template-columns: minmax(15.5rem, 19rem) minmax(0, 1fr); grid-template-rows:minmax(0,1fr); }
     .play-controls { position: sticky; top: 1rem; }
@@ -130,10 +117,58 @@
 }
 
 @media (max-width: 63.99rem) {
-    .play-text-work[data-detail-open] .play-text-scroll { visibility:hidden; }
-    .play-detail { position:absolute; inset:0; }
+    .play-text-work[data-detail-open] { grid-template-rows:minmax(8rem,1fr) minmax(20rem,1.5fr); gap:.75rem; min-height:28.75rem; }
 }
 
 @media (min-width: 64rem) {
     .play-text-work[data-detail-open] { grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:.75rem; }
 }
+
+/* 通常の狭幅表示では、中央の領域だけをスクロールする。 */
+.play-shell--compact {
+    height:100dvh;
+    min-height:0;
+    padding-block:max(.5rem, env(safe-area-inset-top)) max(.5rem, env(safe-area-inset-bottom));
+    padding-inline:max(.5rem, env(safe-area-inset-left)) max(.5rem, env(safe-area-inset-right));
+}
+.play-shell--compact:has(> .play-header[hidden]) { grid-template-rows:minmax(0,1fr); }
+.play-shell--compact .play-header { margin-block-end:.35rem; }
+.play-shell--compact .play-header .play-toolbar { display:grid; grid-template-columns:minmax(0,1fr) auto; }
+.play-compact-result:empty { display:none; }
+.play-shell--compact .play-header h1 {
+    display:-webkit-box;
+    -webkit-box-orient:vertical;
+    -webkit-line-clamp:2;
+    overflow:hidden;
+}
+.play-shell--compact .play-workspace { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; gap:.4rem; }
+.play-shell--compact .play-body { gap:.35rem; }
+.play-shell--compact .play-nav-line { grid-template-columns:minmax(0,1fr) auto; gap:.4rem; align-items:center; }
+.play-shell--compact .play-nav { flex-wrap:nowrap; gap:.3rem; margin:0; }
+.play-compact-state { display:flex; flex-wrap:wrap; gap:0 .5rem; line-height:1.25; }
+.play-compact-dock { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.55fr) minmax(0,1fr); gap:.35rem; }
+.play-compact-dock > button,.play-list-top button { white-space:nowrap; padding-inline:.4rem; }
+.play-compact-menu:popover-open {
+    --play-menu-bottom:max(4rem, calc(3.5rem + env(safe-area-inset-bottom)));
+    display:grid; gap:.65rem; inset:auto 0 var(--play-menu-bottom); margin-inline:auto;
+    max-height:calc(100dvh - var(--play-menu-bottom) - max(.5rem, env(safe-area-inset-top)));
+    overscroll-behavior:contain;
+}
+.play-compact-result .play-control-result { position:static; translate:none; max-inline-size:9rem; }
+.play-shell--compact .play-view { flex:1 1 0; }
+.play-shell--compact .play-view > .play-panel { gap:.35rem; padding:.45rem; }
+.play-shell--compact .play-view > .play-panel:has(.play-text-work) { overflow:hidden; }
+.play-list-top { display:flex; gap:.35rem; justify-content:space-between; align-items:center; }
+.play-list-top .play-pagination { flex-wrap:nowrap; gap:.3rem; }
+.play-shell--compact .play-text-work { min-height:0; grid-template-rows:minmax(0,1fr); gap:0; }
+.play-shell--compact .play-text-scroll { overscroll-behavior:contain; }
+.play-shell--compact .play-item { padding-block:.45rem; }
+.play-shell--compact .play-list { gap:.15rem; }
+.play-shell--compact .play-text-work[data-detail-open] { grid-template-columns:minmax(0,1fr); }
+/* 更新を受け取れるよう一覧を残し、全画面詳細の下では表示しない。 */
+.play-shell--compact .play-text-work[data-detail-open] > .play-text-scroll {
+    position:absolute;
+    inset:0;
+    visibility:hidden;
+}
+.play-shell--compact .play-panel:has(.play-text-work[data-detail-open]) > p { display:none; }

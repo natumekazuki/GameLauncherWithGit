@@ -13,7 +13,10 @@ public partial class Capture
 
     private CaptureTextItem? _detailItem;
     private CaptureOccurrenceKey? _detailKey;
-    private IReadOnlyList<string>? _detailImages;
+    private IReadOnlyList<ScenarioScreenshotReference>? _detailImages;
+    private ScenarioScreenshotReference? DetailImage =>
+        _detailImages is { } images && _detailImageIndex >= 0 && _detailImageIndex < images.Count ? images[_detailImageIndex] : null;
+    private DetailImageDeletion? _detailImageDeletion;
     private int _detailImageIndex;
     private string? _detailImageSource, _detailImageError, _detailOpener;
     private string? _detailMessage;
@@ -25,6 +28,11 @@ public partial class Capture
     private bool _focusDetailRange;
     private ElementReference _detailRangeForm;
     private const string DetailRangeFailureLabel = "区間の名前・タグを保存できませんでした";
+    private const string DetailLiveRangeFailureLabel = "本文からの区間開始失敗";
+
+    /// <summary>確認操作のため、表示中だった添付・元の本文出現・作業対象を固定する。</summary>
+    private sealed record DetailImageDeletion(DisplayedScope Scope, CaptureOccurrenceKey Occurrence,
+        ScenarioScreenshotReference Attachment, string Preview);
 
     /// <summary>Holds name and tags for one saved range without changing the selected occurrence.</summary>
     private sealed class DetailRangeEdit(CaptureOccurrenceKey occurrence, CaptureRange range)
@@ -75,7 +83,6 @@ public partial class Capture
         _restoreDetailRangeFocus = null;
         _focusDetailRange = false;
         _detailImageIndex = 0;
-        _following = false;
         _correctionOpen = _edit?.StartPosition == item.StartPosition;
         _focusDetail = true;
         await LoadDetailImagesAsync(key, preferredImageId);
@@ -96,12 +103,12 @@ public partial class Capture
         var expected = _displayedScope;
         try
         {
-            var images = await ReadOccurrenceImageIdsAsync(expected, key, () => IsDetailCurrent(key), _stop.Token);
+            var images = await ReadOccurrenceImagesAsync(expected, key, () => IsDetailCurrent(key), _stop.Token);
             _detailImages = images;
             if (preferredImageId is not null)
             {
                 // A missing saved image must not be replaced by another attachment.
-                var index = Array.IndexOf(images.ToArray(), preferredImageId);
+                var index = Array.FindIndex(images.ToArray(), image => image.ImageId == preferredImageId);
                 if (index < 0) throw new InvalidOperationException("保存した画像は見つかりません。");
                 _detailImageIndex = index;
             }
@@ -127,7 +134,7 @@ public partial class Capture
         _detailImagesLoading = true;
         try
         {
-            var imageId = images[_detailImageIndex];
+            var imageId = images[_detailImageIndex].ImageId;
             var bytes = await ReadOccurrenceImageBytesAsync(expected, key, imageId, () => IsDetailCurrent(key), _stop.Token);
             _detailImageSource = "data:image/png;base64," + Convert.ToBase64String(bytes);
         }
@@ -142,11 +149,11 @@ public partial class Capture
     }
 
     /// <summary>Reads metadata only for the selected text detail's event.</summary>
-    private Task<IReadOnlyList<string>> ReadOccurrenceImageIdsAsync(DisplayedScope? expected, CaptureOccurrenceKey key,
-        Func<bool> isSelected, CancellationToken token) => ReadSelectedImageDataAsync<IReadOnlyList<string>>(expected, key, isSelected, async () =>
+    private Task<IReadOnlyList<ScenarioScreenshotReference>> ReadOccurrenceImagesAsync(DisplayedScope? expected, CaptureOccurrenceKey key,
+        Func<bool> isSelected, CancellationToken token) => ReadSelectedImageDataAsync<IReadOnlyList<ScenarioScreenshotReference>>(expected, key, isSelected, async () =>
     {
         var metadata = await ScreenshotStore.GetEventScreenshotMetadataAsync(key.RecordId, [key.EventKey], token);
-        return metadata.Single().Images.Select(image => image.ImageId).ToArray();
+        return metadata.Single().Images;
     }, token);
 
     /// <summary>Reads one PNG; the store verifies that the image belongs to the selected record and event.</summary>
@@ -198,6 +205,50 @@ public partial class Capture
         _detailImageError = "画像を表示できませんでした。";
     }
 
+    /// <summary>描画された操作に対応する添付だけを削除候補にする。</summary>
+    private void OpenDetailImageDeletion(CaptureOccurrenceKey key, ScenarioScreenshotReference attachment)
+    {
+        if (_busy || EditorOpen || !IsDetailCurrent(key) || DetailImage != attachment ||
+            _detailImageSource is not { } source || _displayedScope is not { } scope) return;
+
+        _detailImageDeletion = new(scope, key, attachment, source);
+        _error = _errorLabel = null;
+        _historyDialog = HistoryDialog.DeleteImage;
+        _focusEditor = true;
+    }
+
+    /// <summary>固定した確認対象を再照合してから、受信イベントと画像の関連付けを1件だけ外す。</summary>
+    private Task ConfirmDetailImageDeletionAsync(DetailImageDeletion deletion, PlayRecordingTarget target) => RunAsync(async () =>
+    {
+        bool IsCurrent() => ReferenceEquals(deletion, _detailImageDeletion) &&
+            _historyDialog == HistoryDialog.DeleteImage && IsDisplayed(deletion.Scope) &&
+            IsDetailCurrent(deletion.Occurrence) && DetailImage == deletion.Attachment;
+        if (!IsCurrent()) throw ScopeChanged();
+
+        // 履歴操作のゲートで作業対象を守り、ストアでは添付の関連付けと元の時刻が一致するか照合する。
+        await WithHistoryWriteAsync(deletion.Scope, target, async recordId =>
+        {
+            if (!IsCurrent()) throw ScopeChanged();
+            var cleanup = await ScreenshotStore.DeleteEventScreenshotAsync(
+                recordId, deletion.Occurrence.EventKey, deletion.Attachment);
+            if (cleanup.RemainingImageCount > 0 || _screenshotCleanup is not { RemainingImageCount: > 0 })
+                _screenshotCleanup = cleanup;
+        });
+        Screenshots.NotifyAttachmentDeleted(deletion.Occurrence.RecordId, deletion.Occurrence.EventKey, deletion.Attachment);
+        if (!IsCurrent()) return;
+
+        // 画像一覧と件数だけを再取得する。以前の表示位置に次の画像がなければ、残る最後の画像を表示する。
+        CloseEditors();
+        await LoadDetailImagesAsync(deletion.Occurrence);
+        await LoadScreenshotCountsAsync();
+        if (IsDetailCurrent(deletion.Occurrence) && _detailImages is { Count: 0 }) _focusDetail = true;
+    }, failureLabel: "画像を削除できませんでした");
+
+    /// <summary>履歴ダイアログが描画した確認対象を処理し、後から開いた別の確認にはすり替えない。</summary>
+    private Task ConfirmDisplayedHistoryDeletionAsync(RowDeletion? row, DetailImageDeletion? image, PlayRecordingTarget target) =>
+        image is not null ? ConfirmDetailImageDeletionAsync(image, target) :
+        row is not null ? ConfirmRowDeletionAsync(row, target) : ConfirmHistoryDeletionAsync(target);
+
     /// <summary>Copies the selected source item, not a different item now at the same list index.</summary>
     private Task CopyDetailAsync(CaptureOccurrenceKey key) => RunAsync(async () =>
     {
@@ -217,6 +268,7 @@ public partial class Capture
     /// <summary>Clears the detail pane when closed or retargeted, while leaving the feed mounted.</summary>
     private void ClearDetail()
     {
+        if (_errorLabel == DetailLiveRangeFailureLabel) _error = _errorLabel = null;
         _detailItem = null;
         _detailKey = null;
         _detailImages = null;
@@ -230,7 +282,7 @@ public partial class Capture
 
     private void HandleDetailKey(KeyboardEventArgs args)
     {
-        if (args.Key != "Escape" || _busy) return;
+        if (args.Key != "Escape" || args.IsComposing || _busy) return;
         // Close the innermost editor before dismissing the selected occurrence.
         if (_detailRangeEdit is { } editor) CloseDetailRangeEdit(editor);
         else if (_detailKey is { } key) CloseDetail(key);
@@ -277,7 +329,8 @@ public partial class Capture
             throw ScopeChanged();
 
         var expected = _displayedScope;
-        await WriteHistoryAsync(target, recordId => Store.UpdateCaptureRangeAsync(recordId, edit.RangeId, edit.Name, edit.Tags));
+        await WriteHistoryAsync(target, recordId => Store.UpdateCaptureRangeAsync(recordId, edit.RangeId, edit.Name, edit.Tags),
+            updatesRanges: true);
         // Refresh only range metadata so the filtered page and selected image do not move.
         var ranges = await Store.GetCaptureRangesAsync(edit.Occurrence.RecordId);
         if (!await CanPublishAsync(expected) || !ReferenceEquals(edit, _detailRangeEdit) || !IsDetailCurrent(edit.Occurrence)) return;
@@ -286,9 +339,10 @@ public partial class Capture
     }, failureLabel: DetailRangeFailureLabel);
 
     /// <summary>Resumes the current item’s correction draft without replacing an unsaved draft for another line.</summary>
-    private void EditDetail(CaptureOccurrenceKey key)
+    private async Task EditDetail(CaptureOccurrenceKey key)
     {
         if (!IsDetailCurrent(key) || _detailItem is not { } item || _edit is { } edit && edit.StartPosition != key.Position) return;
+        var scope = _displayedScope;
         if (_edit is null)
         {
             _edit = item;
@@ -297,6 +351,17 @@ public partial class Capture
         }
         _correctionOpen = true;
         _focusCorrection = true;
+        if (scope is null) return;
+        var speakers = await ReadGameSpeakersAsync(scope.RecordId);
+        bool IsCurrentEdit() => _correctionOpen && ReferenceEquals(item, _edit) && IsDetailCurrent(key);
+        if (IsCurrentEdit() && await CanPublishAsync(scope) && IsCurrentEdit())
+            _gameSpeakers = speakers;
+    }
+
+    private void EditDetailSpeaker(CaptureOccurrenceKey key, CaptureTextItem item, string value)
+    {
+        if (!_busy && _correctionOpen && ReferenceEquals(item, _edit) && IsDetailCurrent(key) && !IsNarration(_editLabel))
+            _editSpeaker = value;
     }
 
     private void DiscardCorrection()

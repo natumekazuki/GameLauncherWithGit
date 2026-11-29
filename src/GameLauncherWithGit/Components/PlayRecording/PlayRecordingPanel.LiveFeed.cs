@@ -1,5 +1,4 @@
 using GameLauncherWithGit.Application.Services;
-using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 
@@ -8,19 +7,12 @@ namespace GameLauncherWithGit.Components.PlayRecording;
 public partial class PlayRecordingPanel
 {
     private IJSObjectReference? _liveFeed;
-    private DotNetObjectReference<PlayRecordingPanel>? _feedOwner;
-    private ElementReference _observedFeed;
-    private long _feedScope, _appliedFeedRevision, _appliedSpeakerRevision, _appliedScreenshotCount;
-    private string? _observedScope;
-    private string FeedScope => _feedScope.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    private (string Scope, long Ticket)? _pendingTail;
-    private bool _atFeedEnd;
+    private long _livePageRevision, _appliedFeedRevision, _appliedSpeakerRevision, _appliedScreenshotCount;
+    private long? _pendingTail;
+    private bool _readingLiveText;
     private int _wakeQueued;
 
-    private bool CanFollowText => !_disposed && !_statusError && !_textError && _pane == Pane.Text && _latest
-        && _textItems is not null && !HasTextRange && _olderPages.Count == 0 && _pausedBefore is null
-        && _textSearch is null && _speakerSearch is null && !_pickingRange && _editItem is null && _galleryItem is null
-        && !_savedRangesOpen && _rangeDraft?.Open != true && _finishConfirmation is null;
+    private bool CanReadLiveText => !_disposed && !_statusError;
 
     /// <summary>Coalesces wakeups without doing browser or history I/O on the capture writer.</summary>
     private void OnLiveFeedCommitted(ScenarioLiveFeedVersion _) => QueueFeedWake();
@@ -37,7 +29,7 @@ public partial class PlayRecordingPanel
         {
             await InvokeAsync(async () =>
             {
-                // Yield even when a scroll callback already runs on the renderer context.
+                // 直前の読込が描画コンテキストにこの処理を予約した場合でも、いったん実行を譲る。
                 await Task.Yield();
                 if (_pollRead is { } read) await read;
                 Interlocked.Exchange(ref _wakeQueued, 0);
@@ -51,91 +43,77 @@ public partial class PlayRecordingPanel
         }
     }
 
-    [JSInvokable]
-    public void FeedFollowing(string scope, bool atEnd)
+    /// <summary>新しく描画された更新の位置へスクロールするか、明示操作で指定された位置を復元する。</summary>
+    private async Task RenderFeedAsync(long? publication)
     {
-        if (_disposed || scope != FeedScope) return;
-        _atFeedEnd = atEnd;
-        if (atEnd) QueueFeedWake();
-        StateHasChanged();
-    }
-
-    /// <summary>Registers the rendered viewport, then restores or scrolls only that current viewport.</summary>
-    private async Task RenderFeedAsync()
-    {
-        if (_liveFeed is null || _textScroller.Id is null) return;
-        var scope = FeedScope;
+        if (_liveFeed is not { } module || _textScroller.Id is null || !CanReadLiveText || _pane != Pane.Text) return;
         var element = _textScroller;
-        if (_observedFeed.Id != element.Id || _observedScope != scope)
+        if (publication is { } revision && _pendingTail == revision)
         {
-            if (_observedFeed.Id is not null) await _liveFeed.InvokeVoidAsync("unobserve", _observedFeed);
-            _observedFeed = element;
-            _observedScope = scope;
-            await _liveFeed.InvokeVoidAsync("observe", element, _feedOwner, scope);
+            if (await module.InvokeAsync<bool>("scrollLatest", element, revision) && _pendingTail == revision)
+                _pendingTail = null;
         }
-        if (_disposed || scope != FeedScope || _pane != Pane.Text || _galleryItem is not null || _statusError) return;
-        if (_restoreReadingPosition is { } top)
+        else if (_restoreReadingPosition is { } top)
         {
             _restoreReadingPosition = null;
-            await _liveFeed.InvokeVoidAsync("restore", element, top);
+            await module.InvokeVoidAsync("restore", element, top);
+        }
+        else if (_restoreRangeReadingAnchor is { } anchor)
+        {
+            _restoreRangeReadingAnchor = null;
+            await module.InvokeVoidAsync("restoreRangeReadingAnchor", element, anchor);
         }
         else if (_scrollToLatest)
         {
             _scrollToLatest = false;
-            await _liveFeed.InvokeVoidAsync("scroll", element, true);
-        }
-        else if (_pendingTail is { } pending)
-        {
-            _pendingTail = null;
-            if (pending.Scope == scope)
-                await _liveFeed.InvokeVoidAsync("apply", element, scope, pending.Ticket, CanFollowText);
+            await module.InvokeVoidAsync("scroll", element, true);
         }
     }
 
-    /// <summary>Reads at most one latest page for a still-unapplied, matching committed version.</summary>
+    /// <summary>前面の操作状況によらず、対象が一致する保存通知から未絞り込みの最新ページを読む。</summary>
     private async Task RefreshLatestTextAsync()
     {
-        if (!CanFollowText || _busy || _pendingTail is not null || _liveFeed is null || _state is not { } state) return;
+        if (_readingLiveText || !CanReadLiveText || _state is not { } state) return;
         var body = PendingFeed(Operations.LiveFeedVersion, _appliedFeedRevision, state.Target);
         var speakers = PendingFeed(Operations.LiveFeedSpeakerVersion, _appliedSpeakerRevision, state.Target);
         if ((body ?? speakers) is not { } version) return;
 
         var target = ForDisplay(state);
-        var scope = FeedScope;
-        var element = _textScroller;
-        if (!_atFeedEnd || !await _liveFeed.InvokeAsync<bool>("atEnd", element, scope)
-            || !IsDisplayedTargetCurrent(target) || !CanFollowText || _busy) return;
-
-        PlayRecordingPage? page = null;
-        await ReadAsync(target, "live text", gameId => Operations.GetLiveItemsAsync(gameId, target.Recording, version, TextPageSize),
-            value => page = value, () => { if (IsDisplayedTargetCurrent(target)) _textError = true; });
-        if (page is null || !IsDisplayedTargetCurrent(target) || !CanFollowText || _busy) return;
-        if (body is null)
+        bool CanPublish() => CanReadLiveText && IsDisplayedTargetCurrent(target);
+        _readingLiveText = true;
+        try
         {
-            // Keep the page membership; a reader who moved away also keeps the old viewport.
-            var current = _textItems!;
-            var resolved = page.Items.ToDictionary(row => row.Id, row => row.Speaker);
-            var updated = current.Select(row => resolved.TryGetValue(row.Id, out var speaker) && row.Speaker != speaker
-                ? row with { Speaker = speaker } : row).ToArray();
-            if (!current.SequenceEqual(updated))
+            PlayRecordingPage? page = null;
+            await ReadAsync(target, "live text", gameId => Operations.GetLiveItemsAsync(gameId, target.Recording, version, TextPageSize),
+                value => page = value, () => { if (CanPublish()) _textError = true; });
+            if (page is null || !CanPublish()) return;
+            if (body is null)
             {
-                var speakerTicket = await _liveFeed.InvokeAsync<long?>("arm", element, scope);
-                if (speakerTicket is null || !IsDisplayedTargetCurrent(target) || !CanFollowText || _busy) return;
-                _textItems = updated;
-                _pendingTail = (scope, speakerTicket.Value);
+                // 話者だけの変更では、選んだページ・絞り込み・閲覧位置を維持する。
+                var resolved = page.Items.ToDictionary(row => row.Id, row => row.Speaker);
+                if (_textItems is { } current)
+                    _textItems = current.Select(row => resolved.TryGetValue(row.Id, out var speaker) && row.Speaker != speaker
+                        ? row with { Speaker = speaker } : row).ToArray();
             }
-            _appliedSpeakerRevision = version.Revision;
-            return;
+            else
+            {
+                // 変えるのは一覧の条件だけ。詳細・画像・訂正・確認はそれぞれの対象に結び付いたままにする。
+                ResetLiveTextQuery();
+                ApplyTextPage(page);
+                _appliedFeedRevision = body.Revision;
+                _pendingTail = ++_livePageRevision;
+            }
+            if (speakers is not null) _appliedSpeakerRevision = speakers.Revision;
+            StateHasChanged();
+            if (body is not null) await LoadImageCountsAsync();
         }
-        // Check the old DOM again after I/O; a reader who moved away still owns the old page.
-        var ticket = await _liveFeed.InvokeAsync<long?>("arm", element, scope);
-        if (ticket is null || !IsDisplayedTargetCurrent(target) || !CanFollowText || _busy) return;
-        _appliedFeedRevision = version.Revision;
-        if (speakers is not null) _appliedSpeakerRevision = speakers.Revision;
-        if (!ApplyTextPage(page)) return;
-        _pendingTail = (scope, ticket.Value);
-        StateHasChanged();
-        await LoadImageCountsAsync();
+        finally
+        {
+            _readingLiveText = false;
+            // 入出力中の保存通知は、処理中として見送られた読込をすでに予約していることがある。
+            if (body is not null && _appliedFeedRevision == body.Revision &&
+                Operations.LiveFeedVersion?.Revision > body.Revision) QueueFeedWake();
+        }
     }
 
     private static ScenarioLiveFeedVersion? PendingFeed(ScenarioLiveFeedVersion? version, long applied, PlayRecordingTarget target) =>

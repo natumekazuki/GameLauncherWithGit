@@ -18,7 +18,6 @@ function observeRowMenu(feed, owner, menu, options) {
     let active, touch, consumed;
     const action = menu.querySelector('[data-capture-row-delete]');
     const hit = target => target instanceof Element ? target.closest('[data-capture-row]') : null;
-    const notify = (scope, open) => owner.invokeMethodAsync('RowMenuVisibility', scope, open).catch(() => {});
     const valid = (row, scope) => scope && scope === feed.dataset.captureScope &&
         feed.dataset.captureRowMenuBlocked !== 'true' && feed.contains(row) && !row.disabled && row.getClientRects().length;
 
@@ -26,7 +25,6 @@ function observeRowMenu(feed, owner, menu, options) {
         const selection = active;
         active = null;
         if (menu.matches(':popover-open')) menu.hidePopover();
-        if (selection) notify(selection.scope, false);
         const row = selection?.row;
         row?.removeAttribute('aria-expanded');
         if (restore && row?.isConnected && !row.disabled) row.focus({ preventScroll: true });
@@ -34,7 +32,6 @@ function observeRowMenu(feed, owner, menu, options) {
 
     function open(row, scope, x, y) {
         if (!valid(row, scope)) return false;
-        if (!active) notify(scope, true);
         active?.row.removeAttribute('aria-expanded');
         active = { row, scope, id: row.dataset.captureRow, feedTop: feed.scrollTop, windowTop: window.scrollY };
         row.setAttribute('aria-expanded', 'true');
@@ -125,16 +122,10 @@ function observeRowMenu(feed, owner, menu, options) {
     return () => { cancelTouch(); close(); changes.disconnect(); };
 }
 export function focusTextDetail(element) {
+    // 狭幅では、明示的に詳細を開いたときに本文一覧と詳細の両方が見える位置へ移動する。
+    if (matchMedia('(max-width: 900px)').matches)
+        element.closest('.capture-text-workspace')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     element.focus({ preventScroll: true });
-    element.onkeydown = event => {
-        // Wide panes stay keyboard-accessible alongside the feed; the narrow overlay keeps Tab inside.
-        if (event.key !== 'Tab' || !matchMedia('(max-width: 900px)').matches) return;
-        const controls = [...element.querySelectorAll('button, input, select, textarea, a[href]')]
-            .filter(control => !control.disabled && control.getClientRects().length > 0);
-        const first = controls[0], last = controls.at(-1);
-        if (event.shiftKey && [element, first].includes(document.activeElement)) { event.preventDefault(); last?.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    };
 }
 export function focusTextDetailOpener(id) {
     // The item may be outside the current filter or an older page.

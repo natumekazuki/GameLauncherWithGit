@@ -120,7 +120,9 @@ public sealed class SceneFlowStoreTests : IDisposable
         await _store.UpdateScenarioSceneAsync(game, scene, Edit(" 場面 ", range, range) with { TagIds = [common.Id, common.Id] });
         await _store.SetScenarioSceneConnectionAsync(game, scene, scene, false);
         Assert.Equal(noOpVersion, (await _store.GetScenarioSceneFlowAsync(game)).Version);
-        var secondRange = await _store.SaveCaptureRangeAsync(game, "同じタグ", new(session, 1, 0), new(session, 1, Lines[0].Length), ["共通"]);
+        var secondSession = await _store.BeginCaptureSessionAsync(game);
+        await _store.AppendCaptureAsync(secondSession, new(1, DateTimeOffset.UtcNow, Source, Lines[0], CaptureRole.Body), new());
+        var secondRange = await _store.SaveCaptureRangeAsync(game, "同じタグ", new(secondSession, 1, 0), new(secondSession, 1, Lines[0].Length), ["共通"]);
         var baseline = await _store.GetScenarioMaterialAsync(game, new());
         Assert.True(baseline.MatchingComplete);
         await _store.RenameScenarioGameTagAsync(game, common.Id, "共通の改名");
@@ -131,7 +133,7 @@ public sealed class SceneFlowStoreTests : IDisposable
         Assert.Equal(new[] { common.Id }, Assert.Single(renamed.Scenes).Definition.TagIds);
         Assert.Equal(new[] { range, secondRange }, renamed.RangeTags.Select(x => x.RangeId));
         Assert.Empty(await _store.GetCaptureExportItemsAsync(game, new(IncludeTags: ["共通"])));
-        Assert.Equal(3, (await _store.GetCaptureExportItemsAsync(game, new(IncludeTags: ["共通の改名"]))).Count);
+        Assert.Equal(4, (await _store.GetCaptureExportItemsAsync(game, new(IncludeTags: ["共通の改名"]))).Count);
         var unused = await _store.GetOrCreateScenarioGameTagAsync(game, "未使用");
         var selectedSpeaker = await _store.GetOrCreateScenarioGameTagAsync(game, "未選択の話者");
         Assert.Equal(3, (await _store.GetScenarioSceneFlowAsync(game)).Tags.Count);
@@ -145,7 +147,7 @@ public sealed class SceneFlowStoreTests : IDisposable
         Assert.Equal(beforeDelete.Version.MatchingRevision, after.Version.MatchingRevision);
         Assert.Equal(beforeDelete.MatchingComplete, after.MatchingComplete);
         Assert.True(after.MatchingComplete);
-        Assert.Equal(3, after.Occurrences.Count);
+        Assert.Equal(4, after.Occurrences.Count);
         var final = await _store.GetScenarioSceneFlowAsync(game);
         Assert.Equal(new[] { unused, selectedSpeaker }.Order(), final.Tags.Select(x => x.Id).Order());
         Assert.Empty(final.RangeTags); Assert.Empty(Assert.Single(final.Scenes, x => x.Id == scene).Definition.TagIds);

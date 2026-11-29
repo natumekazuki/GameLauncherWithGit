@@ -46,7 +46,10 @@ public sealed record CapturePosition(long SessionId, long Sequence, int Offset) 
 public sealed record CaptureRange(long Id, long CaptureGameId, string Name, CapturePosition Start, CapturePosition End)
 {
     public string[] Tags { get; init; } = [];
+    internal bool Intersects(CapturePosition start, CapturePosition end) =>
+        Start.CompareTo(end) < 0 && End.CompareTo(start) > 0;
 }
+internal sealed class CaptureRangeConflictException(string message) : InvalidOperationException(message);
 public sealed record CaptureRangeSelection(long CaptureGameId, CapturePosition Start, CapturePosition End);
 public sealed record CaptureEventKey(long SessionId, long Sequence);
 public sealed record CaptureDeletionTarget(CaptureEventKey Key, string RawText, int ItemCount);
@@ -62,6 +65,7 @@ public sealed record CaptureTextItem(long Id, long SessionId, long Sequence, Dat
     public string Text => RawText.Substring(Start, Length);
     public CapturePosition StartPosition => new(SessionId, Sequence, Start);
     public CapturePosition EndPosition => new(SessionId, Sequence, Start + Length);
+    internal bool IsSpeakerUnsetDialogue => Kind == CaptureKind.Dialogue && string.IsNullOrWhiteSpace(Speaker);
 }
 public sealed record CaptureSample(long Sequence, DateTimeOffset ReceivedAt, string Text, bool Truncated = false);
 public sealed record CaptureCandidate(CaptureSource Source, CaptureRole Role, long? LabelId)

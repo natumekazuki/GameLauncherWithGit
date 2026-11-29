@@ -7,28 +7,38 @@ namespace GameLauncherWithGit.Components.PlayRecording;
 public partial class PlayRecordingPanel
 {
     /// <summary>Loads one target-checked page and keeps its held cursor when live follow is paused.</summary>
-    private async Task LoadTextAsync()
+    private Task LoadTextAsync() => LoadTextAsync(keepRangeReadingAnchor: false);
+
+    /// <summary>区間の所属変更で一覧が詰め直される場合は、残った本文の閲覧位置を保つ。</summary>
+    private async Task LoadTextAsync(bool keepRangeReadingAnchor)
     {
         if (_state is not { } state) return;
         var target = ForDisplay(state);
+        var livePageRevision = _livePageRevision;
         var before = _olderPages.Count == 0 ? _pausedBefore : _olderPages[^1];
         var rangeId = _textRangeId;
         var interval = _openedFlowRange is { SavedRangeId: null } observed
             ? new CaptureRangeSelection(target.Recording.HistoryRoot, observed.Start, observed.End) : null;
         var version = Operations.LiveFeedVersion;
         var speakers = Operations.LiveFeedSpeakerVersion;
-        var initialTail = _latest && before is null && !HasTextRange && _textItems is null && _galleryItem is null;
+        var initialTail = _latest && before is null && !HasTextRange && !_unregisteredOnly && _textItems is null && _galleryItem is null;
         PlayRecordingPage? page = null;
         await ReadAsync(target, "texts", gameId => interval is null
                 ? Operations.GetItemsAsync(gameId, target.Recording, TextPageSize, before: before,
-                    rangeId: rangeId, textSearch: _textSearch, speakerSearch: _speakerSearch)
+                    rangeId: rangeId, textSearch: _textSearch, speakerSearch: _speakerSearch, unregisteredOnly: _unregisteredOnly)
                 : Operations.GetObservedIntervalItemsAsync(gameId, target.Recording, interval, TextPageSize, before, _textSearch, _speakerSearch),
-            value => page = value, () => _textError = true,
+            value => page = value, () => { if (livePageRevision == _livePageRevision) _textError = true; },
             _textItems is null ? loading => _textLoading = loading : null);
-        if (page is null || !IsWorkspaceCurrent(target)) return;
+        if (page is null || !IsWorkspaceCurrent(target) || livePageRevision != _livePageRevision) return;
+        if (keepRangeReadingAnchor && _liveFeed is { } module && _textScroller.Id is not null)
+        {
+            var anchor = await module.InvokeAsync<RangeReadingAnchor?>("rangeReadingAnchor", _textScroller);
+            if (!IsWorkspaceCurrent(target) || livePageRevision != _livePageRevision) return;
+            _restoreRangeReadingAnchor = anchor;
+        }
         ApplyTextPage(page);
         if (initialTail) _scrollToLatest = true;
-        if (_latest && before is null && !HasTextRange && _textSearch is null && _speakerSearch is null)
+        if (initialTail && _textSearch is null && _speakerSearch is null)
         {
             if (PendingFeed(version, _appliedFeedRevision, target.Recording) is { } body) _appliedFeedRevision = body.Revision;
             if (PendingFeed(speakers, _appliedSpeakerRevision, target.Recording) is { } resolved) _appliedSpeakerRevision = resolved.Revision;
@@ -41,12 +51,12 @@ public partial class PlayRecordingPanel
     {
         if (_state is not { } state || _textItems is not { Count: > 0 } rows) return;
         var target = ForDisplay(state);
-        var screenshotVersion = Operations.ScreenshotSavedCount;
+        var screenshotVersion = Operations.ScreenshotAttachmentRevision;
         var events = rows.Select(x => new CaptureEventKey(x.SessionId, x.Sequence)).Distinct().ToArray();
         await ReadAsync(target, "image counts", gameId => Operations.GetScreenshotCountsAsync(gameId, target.Recording, events),
             counts =>
             {
-                if (!ReferenceEquals(rows, _textItems)) return;
+                if (!ReferenceEquals(rows, _textItems) || screenshotVersion != Operations.ScreenshotAttachmentRevision) return;
                 if (_imageCounts is null || _imageCounts.Count != counts.Count ||
                     counts.Any(x => !_imageCounts.TryGetValue(x.Key, out var count) || count != x.Value))
                     _imageCounts = counts;
@@ -55,7 +65,7 @@ public partial class PlayRecordingPanel
             },
             () =>
             {
-                if (!ReferenceEquals(rows, _textItems)) return;
+                if (!ReferenceEquals(rows, _textItems) || screenshotVersion != Operations.ScreenshotAttachmentRevision) return;
                 _imageCounts = null;
                 _imageCountsFailed = true;
                 _appliedScreenshotCount = screenshotVersion;
@@ -70,6 +80,7 @@ public partial class PlayRecordingPanel
             _labels = labels.ToArray();
             BeginTextEdit(item);
         }, () => _actionError = new("分類の取得失敗", "分類を読み込めませんでした。本文を更新してください。"));
+        if (ReferenceEquals(item, _editItem)) await LoadSpeakersAsync(target);
     });
 
     private bool TextLabelChanged(CaptureTextItem? item) => item is not null && (item.LabelId ?? 0) != _editLabel;
@@ -102,7 +113,7 @@ public partial class PlayRecordingPanel
         _textSearchInput = _speakerSearchInput = "";
         _textSearch = _speakerSearch = null;
         _savedRangesOpen = false;
-        await OpenTextViewAsync(false, node.SavedRangeId, node);
+        await OpenTextViewAsync(node.SavedRangeId, node);
         if (!IsWorkspaceCurrent(target)) return;
         _restoreReadingPosition = 0;
         FreezeTextPage();
@@ -118,7 +129,6 @@ public partial class PlayRecordingPanel
         await ReadAsync(target, "text at position", gameId => Operations.GetItemAtAsync(gameId, target.Recording, position),
             value => item = value, () => _actionError = new("本文の取得失敗", "対応する本文を読み込めませんでした。記録を更新してください。"));
         if (item is null) return;
-        if (_pane == Pane.Text && _galleryItem is null) await RememberReadingPositionAsync(target);
         if (!IsWorkspaceCurrent(target)) return;
         _pane = Pane.Text;
         await ShowGalleryAsync(item, imageId);

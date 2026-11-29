@@ -6,25 +6,14 @@ namespace GameLauncherWithGit.Components.Pages;
 public partial class Capture
 {
     private IJSObjectReference? _liveFeedModule;
-    private string? _observedFeedScope;
     private bool _readingLiveFeed;
-    private FeedRevisions _renderedFeedRevisions;
+    private long _renderedBodyRevision, _renderedSpeakerRevision, _livePageRevision;
     private PendingLiveRender? _liveFeedRender;
-    private bool _applyingLiveFeed;
 
-    /// <summary>Retains the version and scroll ticket for one rendered page.</summary>
-    private sealed record PendingLiveRender(DisplayedScope Scope, ScenarioLiveFeedVersion Version, FeedRevisions Revisions, long Ticket);
+    /// <summary>本文更新とその対象を、対応する DOM が描画されるまで識別する。</summary>
+    private sealed record PendingLiveRender(DisplayedScope Scope, ScenarioLiveFeedVersion Version, long PageRevision);
 
-    /// <summary>Keeps body commits and delayed speaker writes independently consumable.</summary>
-    private readonly record struct FeedRevisions(long Body, long Speakers)
-    {
-        public bool Advances(FeedRevisions previous) => Body > previous.Body || Speakers > previous.Speakers;
-    }
-
-    private bool CanFollowLiveFeed => FollowingView && ViewingLiveRecord && !_busy && !_loading && !_stop.IsCancellationRequested &&
-        RequestedGameId == _loadedGameId && _scrollToEnd is null && !EditorOpen && _detailKey is null && _edit is null && _selected.Count == 0 &&
-        !HasHistorySearch && !HistorySearchPending && _filter == "all" && _rangeId == 0 && _observedTextInterval is null && _rangeSelection is null &&
-        _pendingLiveRange is null && _openRowMenuViewKey != _displayedScope?.ViewKey;
+    private bool CanReadLiveFeed => !_loading && !_stop.IsCancellationRequested && RequestedGameId == _loadedGameId;
 
     /// <summary>Schedules a reader turn without waiting for the UI on the capture writer thread.</summary>
     private void OnLiveFeedCommitted(ScenarioLiveFeedVersion version) => _ = DispatchLiveFeedReadAsync();
@@ -37,97 +26,81 @@ public partial class Capture
         catch (InvalidOperationException) when (_stop.IsCancellationRequested) { }
     }
 
-    /// <summary>Wakes a deferred version when shared viewport tracking reports a return to the tail.</summary>
-    [JSInvokable]
-    public Task FeedFollowing(string viewKey, bool atEnd)
-    {
-        if (_displayedScope?.ViewKey != viewKey || !FollowingView || EditorOpen || _detailKey is not null || _selected.Count > 0)
-            return Task.CompletedTask;
-        if (_following != atEnd) { _following = atEnd; StateHasChanged(); }
-        return atEnd ? TryReadLiveFeedAsync() : Task.CompletedTask;
-    }
-
+    /// <summary>すでに切り替わった表示・記録・枝・取得回への遅れた更新を破棄する。</summary>
     private bool CurrentLiveVersion(DisplayedScope scope, ScenarioLiveFeedVersion version)
     {
         var current = CaptureService.Snapshot;
         return IsDisplayed(scope) && version.RecordId == scope.RecordId &&
+            scope.Boundary.Play is { } play && version.Matches(scope.RecordId, play.SessionId, play.Version) &&
             version.Matches(current.RecordId, current.SessionId, current.PlayScopeVersion);
     }
 
-    /// <summary>Reads the two version counters only for the record and session represented by this view.</summary>
-    private (ScenarioLiveFeedVersion? Identity, FeedRevisions Revisions) ReadFeedCheckpoint(DisplayedScope? scope)
-    {
-        if (scope is null) return default;
-        var body = CaptureService.LiveFeedVersion;
-        var speakers = CaptureService.LiveFeedSpeakerVersion;
-        if (body is not null && !CurrentLiveVersion(scope, body)) body = null;
-        if (speakers is not null && !CurrentLiveVersion(scope, speakers)) speakers = null;
-        return (body ?? speakers, new(body?.Revision ?? 0, speakers?.Revision ?? 0));
-    }
-
-    private void ConsumeFeedRevisions(FeedRevisions revisions) => _renderedFeedRevisions =
-        new(Math.Max(_renderedFeedRevisions.Body, revisions.Body), Math.Max(_renderedFeedRevisions.Speakers, revisions.Speakers));
-
-    /// <summary>Reads only the pending latest page at the tail of the same unprotected viewport.</summary>
+    /// <summary>現在の対象に合う本文の保存を未絞り込みの最新ページとして表示し、操作対象は変えない。</summary>
     private async Task TryReadLiveFeedAsync()
     {
-        if (_readingLiveFeed || _liveFeedRender is not null || _pollComplete is not null || !CanFollowLiveFeed ||
-            _liveFeedModule is not { } module || _displayedScope is not { } scope || _observedFeedScope != scope.ViewKey) return;
-        var (identity, revisions) = ReadFeedCheckpoint(scope);
-        if (identity is not { } version || !revisions.Advances(_renderedFeedRevisions)) return;
+        if (_readingLiveFeed || !CanReadLiveFeed || _displayedScope is not { } scope) return;
+        var body = CaptureService.LiveFeedVersion;
+        var speakers = CaptureService.LiveFeedSpeakerVersion;
+        if (body is not null && (body.Revision <= _renderedBodyRevision || !CurrentLiveVersion(scope, body))) body = null;
+        if (speakers is not null && (speakers.Revision <= _renderedSpeakerRevision || !CurrentLiveVersion(scope, speakers))) speakers = null;
+        if ((body ?? speakers) is not { } version) return;
 
-        var feed = _feed;
-        bool CanReplace() => CanFollowLiveFeed && CurrentLiveVersion(scope, version) && _observedFeedScope == scope.ViewKey;
+        bool CanPublish() => CanReadLiveFeed && CurrentLiveVersion(scope, version);
         _readingLiveFeed = true;
         try
         {
-            if (!await module.InvokeAsync<bool>("atEnd", feed, scope.ViewKey) || !CanReplace()) return;
+            var page = await Task.Run(() => Store.GetGameCaptureItemsAsync(scope.RecordId, limit: 201, latest: true));
+            if (!CanPublish() || (TracksCurrentScope && !await IsCurrentScopeAsync(scope)) || !CanPublish()) return;
 
-            var page = await QueryItemsAsync(201, 0, null);
-            if (!CanReplace() || !await IsCurrentScopeAsync(scope)) return;
-            var visible = page.Count > 200 ? page.Skip(1).ToArray() : page;
-            var counts = await ReadScreenshotCountsAsync(scope.RecordId, visible);
-            if (!CanReplace()) return;
-
-            // Arm against the old DOM immediately before publishing; do not wait for I/O again before rendering.
-            var ticket = await module.InvokeAsync<long?>("arm", feed, scope.ViewKey);
-            if (ticket is null) return;
-            if (!CanReplace())
+            if (body is not null)
             {
-                await module.InvokeVoidAsync("apply", feed, scope.ViewKey, ticket.Value, false);
-                return;
+                // ページと適用中の絞り込みは一緒に切り替えるが、入力欄・選択・下書きは維持する。
+                var visible = page.TakeLast(200).ToArray();
+                var counts = await ReadScreenshotCountsAsync(scope.RecordId, visible);
+                if (!CanPublish()) return;
+                ResetLiveTextQuery();
+                _textTopBeforeFlow = _restoreFlowTextTop = null;
+                _scrollToEnd = null;
+                PublishItemPage(page.Count > 200, visible);
+                ApplyScreenshotCounts(counts);
+                _renderedBodyRevision = body.Revision;
+                _liveFeedRender = new(scope, body, ++_livePageRevision);
             }
-            _following = true;
-            PublishItemPage(page.Count > 200, visible);
-            ApplyScreenshotCounts(counts);
-            _liveFeedRender = new(scope, version, revisions, ticket.Value);
+            else
+            {
+                // 話者だけの保存では表示中の情報を更新しても、一覧の移動やスクロールは行わない。
+                var resolved = page.ToDictionary(item => item.Id, item => item.Speaker);
+                _items = _items.Select(item => resolved.TryGetValue(item.Id, out var speaker) && item.Speaker != speaker
+                    ? item with { Speaker = speaker } : item).ToArray();
+            }
+            if (speakers is not null) _renderedSpeakerRevision = speakers.Revision;
             StateHasChanged();
         }
-        catch (JSDisconnectedException) { /* A retired viewport cannot receive a page or a scroll ticket. */ }
-        catch (Exception) when (_stop.IsCancellationRequested) { /* This component no longer owns a display. */ }
-        catch (Exception ex) when (!_stop.IsCancellationRequested)
+        catch (Exception) when (_stop.IsCancellationRequested) { /* キャンセル後の表示はこのコンポーネントの管理対象外。 */ }
+        catch (Exception ex)
         {
-            if (CanReplace()) { _itemsError = ex.Message; StateHasChanged(); }
+            if (CanPublish()) { _itemsError = ex.Message; StateHasChanged(); }
         }
         finally { _readingLiveFeed = false; }
+
+        // 読込中に届いた保存通知は、処理中として見送られた読込をすでに予約していることがある。
+        if (body is not null && _renderedBodyRevision == body.Revision &&
+            CaptureService.LiveFeedVersion?.Revision > body.Revision)
+            _ = DispatchLiveFeedReadAsync();
     }
 
-    /// <summary>Applies the scroll ticket to the rendered page and consumes only its starting version.</summary>
+    /// <summary>対応する描画済みの本文一覧にだけ、保存による表示更新を適用する。</summary>
     private async Task ApplyLiveFeedRenderAsync(PendingLiveRender? render)
     {
-        if (render is null || !ReferenceEquals(render, _liveFeedRender) || _applyingLiveFeed || _liveFeedModule is not { } module) return;
-        _applyingLiveFeed = true;
-        try
+        if (render is null || !ReferenceEquals(render, _liveFeedRender) || _liveFeedModule is not { } module) return;
+        if (!CurrentLiveVersion(render.Scope, render.Version))
         {
-            // Shared tracking also checks user input received while Blazor painted the new rows.
-            var follow = CanFollowLiveFeed && CurrentLiveVersion(render.Scope, render.Version) && _observedFeedScope == render.Scope.ViewKey;
-            await module.InvokeVoidAsync("apply", _feed, render.Scope.ViewKey, render.Ticket, follow);
-            if (follow && CurrentLiveVersion(render.Scope, render.Version))
-                ConsumeFeedRevisions(render.Revisions);
+            // 切り替え前の表示から、新しい表示に対してスクロールを要求しない。
+            _liveFeedRender = null;
+            return;
         }
-        finally { _liveFeedRender = null; _applyingLiveFeed = false; }
-
-        // A commit during the query is not consumed by applying an older page.
-        if (ReadFeedCheckpoint(_displayedScope).Revisions.Advances(_renderedFeedRevisions)) _ = DispatchLiveFeedReadAsync();
+        if (!_flowOpen && await module.InvokeAsync<bool>("scrollLatest", _feed, $"{render.Scope.ViewKey}:{render.PageRevision}") &&
+            ReferenceEquals(render, _liveFeedRender))
+            _liveFeedRender = null;
     }
 }

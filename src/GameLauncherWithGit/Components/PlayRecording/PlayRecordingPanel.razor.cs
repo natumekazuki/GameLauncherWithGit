@@ -37,7 +37,11 @@ public partial class PlayRecordingPanel
     private Pane _pane;
     private bool _savedRangesOpen;
     private bool _scrollToLatest;
-    private ElementReference _textScroller;
+    private ElementReference _textScroller, _textToolsButton, _observedTextScroller;
+    private bool _compactLayout;
+    private bool CompactDetail => _compactLayout && _pane == Pane.Text && _galleryItem is not null;
+    private DotNetObjectReference<PlayRecordingPanel>? _layoutOwner;
+    private IJSObjectReference? _layoutWatch;
 
     private bool ControlsDisabled => _busy || _statusError || _state is null;
     private static string Bool(bool value) => value ? "true" : "false";
@@ -48,17 +52,30 @@ public partial class PlayRecordingPanel
         // Prerender has no live Interactive Server connection to read from.
         if (firstRender)
         {
-            _feedOwner = DotNetObjectReference.Create(this);
             Operations.LiveFeedCommitted += OnLiveFeedCommitted;
-            try { _liveFeed = await Js.InvokeAsync<IJSObjectReference>("import", "/assets/scenario-live-feed.js"); }
+            try
+            {
+                _liveFeed = await Js.InvokeAsync<IJSObjectReference>("import", "/assets/scenario-live-feed.js");
+                _layoutOwner = DotNetObjectReference.Create(this);
+                _layoutWatch = await Js.InvokeAsync<IJSObjectReference>("playRecordingText.watchCompact", _layoutOwner);
+                _compactLayout = await _layoutWatch.InvokeAsync<bool>("matches");
+            }
             catch (JSDisconnectedException) { return; }
             await RefreshAsync();
             if (!_disposed) _ = PollAsync(_lifetime.Token);
             return;
         }
-        if (_pane == Pane.Text && _galleryItem is null && !_statusError)
+        if (_pane == Pane.Text && !_statusError)
         {
-            try { await RenderFeedAsync(); }
+            try
+            {
+                await RenderFeedAsync(_pendingTail);
+                if (_layoutWatch is not null && _textScroller.Id is not null && _observedTextScroller.Id != _textScroller.Id)
+                {
+                    await _layoutWatch.InvokeVoidAsync("watchFeed", _textScroller);
+                    _observedTextScroller = _textScroller;
+                }
+            }
             catch (JSDisconnectedException) { }
         }
         if (_nextFocus is not { } request || _busy) return;
@@ -66,7 +83,11 @@ public partial class PlayRecordingPanel
         if (ControlsDisabled || _disposed) return;
         if (request.Target is FocusTarget.Pause or FocusTarget.Resume)
         {
-            try { if (_recordingBar is not null) await _recordingBar.FocusPauseAsync(); }
+            try
+            {
+                if (_compactLayout) await _finishButton.FocusAsync(preventScroll: true);
+                else if (_recordingBar is not null) await _recordingBar.FocusPauseAsync();
+            }
             catch (JSDisconnectedException) { }
             return;
         }
@@ -83,8 +104,11 @@ public partial class PlayRecordingPanel
             FocusTarget.RangeStart when _state is { Recording: true, Paused: false, CanStartRange: true } && _rangeDraft is null => _startRangeButton,
             FocusTarget.RangeDraft when _rangeDraft is { Open: false } => _rangeDraftButton,
             FocusTarget.RangeEditor when _rangeDraft is { Open: true } => _rangeEditorHeading,
+            FocusTarget.RangePicker when textVisible && _compactLayout => _textScroller,
             FocusTarget.RangePicker when textVisible && !_textError && _textItems is { Count: > 0 } && !HasTextRange => _pickRangeButton,
-            FocusTarget.Ranges when _pane == Pane.Text => _rangesTab,
+            FocusTarget.Ranges when textVisible && _compactLayout => _textToolsButton,
+            FocusTarget.Ranges when textVisible => _rangesTab,
+            FocusTarget.Ranges when _pane == Pane.Text && _galleryItem is not null => _galleryHeading,
             FocusTarget.Classification when _pane == Pane.Text && _editItem?.Id == request.ItemId => _editClassification,
             FocusTarget.EditButton or FocusTarget.PathRow when rowVisible && !HasTextRange && _editItem?.Id != request.ItemId && row is not null => row.Open,
             FocusTarget.Gallery when _pane == Pane.Text && _galleryItem is not null => _galleryHeading,
@@ -100,6 +124,21 @@ public partial class PlayRecordingPanel
             catch (JSDisconnectedException) { }
         }
     }
+
+    /// <summary>表示形式だけを切り替え、開いた詳細・下書き・適用中の条件は維持する。</summary>
+    [JSInvokable]
+    public Task SetCompactLayout(bool compact) => InvokeAsync(() =>
+    {
+        if (_disposed || _compactLayout == compact) return;
+        // 幅変更で閉じている補助ポップオーバーが、広幅の開いたパネルにならないようにする。
+        if (!compact) _savedRangesOpen = false;
+        _compactLayout = compact;
+        StateHasChanged();
+    });
+
+    private ValueTask CloseCompactTextToolsAsync() => _compactLayout
+        ? Js.InvokeVoidAsync("playRecordingText.closeTextTools")
+        : ValueTask.CompletedTask;
 
     private void FocusAfterRender(FocusTarget target, long itemId = 0)
     {
@@ -123,7 +162,7 @@ public partial class PlayRecordingPanel
 
     private void HandleEscape(DisplayTarget target, KeyboardEventArgs args, Action close)
     {
-        if (args.Key == "Escape") EditWorkspace(target, close);
+        if (args.Key == "Escape" && !args.IsComposing) EditWorkspace(target, close);
     }
 
     private async Task PollAsync(CancellationToken cancellationToken)
@@ -141,19 +180,19 @@ public partial class PlayRecordingPanel
         catch (InvalidOperationException) when (_disposed) { }
     }
 
-    /// <summary>Serializes a status tick and a commit wakeup against foreground operations.</summary>
+    /// <summary>前面の操作で新着を止めず、定期的な状態確認と保存通知を順番に処理する。</summary>
     private async Task RefreshInBackgroundAsync(bool checkStatus)
     {
-        if (_disposed || _pollRead is not null || _busy && !checkStatus) return;
+        if (_disposed || _pollRead is not null) return;
         var connectionVersion = ObserveConnection();
         if (!WebSession.IsConnectionCurrent(connectionVersion)) return;
-        var before = (_state, _statusLoaded, _statusError, _textItems, _textError, _workspace, _rangeDraft, _imageCounts, _imageCountsFailed);
+        var before = (_state, _statusLoaded, _statusError, _textItems, _textError, _workspace, _rangeDraft, _imageCounts, _imageCountsFailed, _ranges, _rangesError);
         _pollRead = checkStatus ? RefreshStatusAsync(loadPane: _statusError, statusOnly: _busy) : RefreshLatestTextAsync();
         try { await _pollRead; }
         catch (DisplayChangedException) { }
         catch (JSDisconnectedException) { }
         finally { _pollRead = null; }
-        if (!_disposed && before != (_state, _statusLoaded, _statusError, _textItems, _textError, _workspace, _rangeDraft, _imageCounts, _imageCountsFailed))
+        if (!_disposed && before != (_state, _statusLoaded, _statusError, _textItems, _textError, _workspace, _rangeDraft, _imageCounts, _imageCountsFailed, _ranges, _rangesError))
             StateHasChanged();
     }
 
@@ -191,7 +230,8 @@ public partial class PlayRecordingPanel
                 Logger.LogWarning("Play recording Web operation rejected ({ExceptionType}).", ex.GetType().Name);
                 await RefreshStatusAsync(loadPane: false);
                 if (IsWorkspaceCurrent(target) && isStillRelevant?.Invoke() != false)
-                    _actionError = new(failureLabel, rejection ?? "操作を続けられませんでした。現在の記録状態を確認してください。");
+                    _actionError = new(failureLabel, ex is CaptureRangeConflictException ? ex.Message
+                        : rejection ?? "操作を続けられませんでした。現在の記録状態を確認してください。");
             }
         }, failureLabel: failureLabel, origin: target);
     }
@@ -252,11 +292,11 @@ public partial class PlayRecordingPanel
         // Keep the text surface mounted, and stop updates while the flow is in use.
         if (_pane == Pane.Text)
         {
-            if (_galleryItem is null) await RememberReadingPositionAsync(target);
+            await RememberReadingPositionAsync(target);
         }
         if (!IsWorkspaceCurrent(target)) return;
         _pane = pane;
-        if (pane == Pane.Text && _galleryItem is null) _restoreReadingPosition = _readingPosition;
+        if (pane == Pane.Text) _restoreReadingPosition = _readingPosition;
         if (pane == Pane.Paths ? _graph is null || _pathsError || _pathsNeedReload : _textItems is null || _textError)
             await LoadPaneAsync();
     });
@@ -296,14 +336,18 @@ public partial class PlayRecordingPanel
         ClearTargetData();
         try
         {
+            if (_layoutWatch is not null)
+            {
+                await _layoutWatch.InvokeVoidAsync("stop");
+                await _layoutWatch.DisposeAsync();
+            }
             if (_liveFeed is not null)
             {
-                if (_observedFeed.Id is not null) await _liveFeed.InvokeVoidAsync("unobserve", _observedFeed);
                 await _liveFeed.DisposeAsync();
             }
         }
         catch (JSDisconnectedException) { }
-        finally { _feedOwner?.Dispose(); }
+        finally { _layoutOwner?.Dispose(); }
     }
 
     private static string ClassificationName(CaptureKind? kind, string? other = null) => kind switch

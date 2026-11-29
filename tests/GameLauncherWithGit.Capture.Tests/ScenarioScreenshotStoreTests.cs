@@ -74,6 +74,75 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         _ => false
     };
 
+    /// <summary>共有画像の添付解除が対象の受信イベントだけに作用し、再添付した画像に古い確認が通らないことを検証する。</summary>
+    [Fact]
+    public async Task DeletesOnlyConfirmedAttachmentAndExportsRemainingLinks()
+    {
+        var (game, session) = await StartAsync();
+        var (otherGame, _) = await StartAsync("other");
+        var first = new CaptureEventKey(session, 1);
+        var other = new CaptureEventKey(session, 2);
+        await Append(session, 1, "前本文後");
+        await Append(session, 2, "別の原文");
+        await _store.SplitCaptureEventAsync(session, 1, [1, 3]);
+        var shared = await _store.SaveScreenshotAsync(new(game, first), Image(), Time);
+        await _store.SaveScreenshotAsync(new(game, other), Image(), Time);
+        var unique = await _store.SaveScreenshotAsync(new(game, first), Image('b'), Time.AddMinutes(1));
+        var confirmation = new ScenarioScreenshotReference(shared.ImageId, shared.CapturedAt);
+
+        // 対象範囲の不一致、確認の重複、後からの再添付をそれぞれ拒否することを確かめる。
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _store.DeleteEventScreenshotAsync(otherGame, first, confirmation));
+        await _store.DeleteEventScreenshotAsync(game, first, confirmation);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _store.DeleteEventScreenshotAsync(game, first, confirmation));
+        var reattached = await _store.SaveScreenshotAsync(new(game, first), Image(), Time.AddMinutes(2));
+        Assert.Equal(shared.ImageId, reattached.ImageId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _store.DeleteEventScreenshotAsync(game, first, confirmation));
+        await _store.DeleteEventScreenshotAsync(game, first, new(reattached.ImageId, reattached.CapturedAt));
+        Assert.Equal(unique.ImageId, Assert.Single(await _store.GetEventScreenshotsAsync(game, first)).ImageId);
+        await _store.DeleteEventScreenshotAsync(game, first, new(unique.ImageId, unique.CapturedAt));
+
+        // 別のストアで再読込し、実際のZIPと受信イベント単位のPNG取得結果を照合する。
+        await using var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+        var counts = await reopened.GetScreenshotCountsAsync(game, [first, other]);
+        Assert.Equal(0, counts[first]);
+        Assert.Equal(1, counts[other]);
+        Assert.False(File.Exists(unique.FilePath));
+        Assert.Equal(Png, await reopened.ReadEventScreenshotPngAsync(game, other, shared.ImageId));
+        Assert.Equal(3, (await reopened.GetGameCaptureItemsAsync(game)).Count(row => row.Sequence == 1));
+        var output = Output("detach");
+        await ExportFullAsync(game, new(), output);
+        using var zip = ZipFile.OpenRead(output);
+        using var manifest = JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open());
+        var links = manifest.RootElement.GetProperty("screenshotOccurrences").EnumerateArray().ToArray();
+        Assert.Empty(links.Single(x => x.GetProperty("receiveSequence").GetInt64() == 1).GetProperty("imageIds").EnumerateArray());
+        Assert.Equal(shared.ImageId, Assert.Single(links.Single(x => x.GetProperty("receiveSequence").GetInt64() == 2).GetProperty("imageIds").EnumerateArray()).GetString());
+        Assert.NotNull(zip.GetEntry($"images/{shared.ImageId}.png"));
+        Assert.Null(zip.GetEntry($"images/{unique.ImageId}.png"));
+    }
+
+    /// <summary>トランザクションが拒否されても添付の関連付け・画像データ・再試行の対象が残ることを検証する。</summary>
+    [Fact]
+    public async Task FailedAttachmentDeletionRollsBackWithoutRemovingPng()
+    {
+        var (game, session) = await StartAsync();
+        await Append(session, 1);
+        var key = new CaptureEventKey(session, 1);
+        var saved = await _store.SaveScreenshotAsync(new(game, key), Image(), Time);
+        await using var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TRIGGER reject_fixture_attachment_delete BEFORE DELETE ON CaptureEventImages
+            BEGIN SELECT RAISE(ABORT, 'synthetic attachment failure'); END;
+            """;
+        await command.ExecuteNonQueryAsync();
+
+        // SQLiteはファイル整理が始まる前に削除を拒否する。
+        await Assert.ThrowsAsync<SqliteException>(() => _store.DeleteEventScreenshotAsync(game, key, new(saved.ImageId, saved.CapturedAt)));
+        Assert.Equal(saved.ImageId, Assert.Single(await _store.GetEventScreenshotsAsync(game, key)).ImageId);
+        Assert.Equal(Png, await _store.ReadEventScreenshotPngAsync(game, key, saved.ImageId));
+    }
+
     // @test-value v2
     // kind = "invariant"
     // claim = "同一画素はイベント間で共有し同一添付の再撮影は最初の時刻を保持し再分割後も関連が残る"
@@ -579,7 +648,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     // kind = "invariant"
     // claim = "タグ包含の和集合から除外を引いた原文位置を重複なく出力し区間・検索は切取後の本文へ適用する"
     // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#区間タグと出力条件" }
-    // fault = "重複区間を二重出力する、部分除外で全itemを落とす、除外文字で検索一致する、再分割でタグ位置がずれる"
+    // fault = "接する区間を別行に分ける、部分除外で全itemを落とす、除外文字で検索一致する、再分割でタグ位置がずれる"
     // observable = "公開export取得の本文・UTF-16位置とTXT全文、交差条件による空結果"
     // observation_boundary = "public-boundary"
     // scope = "tag interval algebra and post-slice search"
@@ -592,10 +661,12 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         await Append(session, 1, "abcdefghij");
         var second = await _store.BeginCaptureSessionAsync(game);
         await Append(second, 1, "klmnop");
-        await _store.SaveCaptureRangeAsync(game, "一", new(session, 1, 1), new(session, 1, 8), ["A"]);
-        await _store.SaveCaptureRangeAsync(game, "重複", new(session, 1, 5), new(second, 1, 4), ["B"]);
+        var baseRange = await _store.SaveCaptureRangeAsync(game, "一", new(session, 1, 1), new(session, 1, 3), ["A"]);
         await _store.SaveCaptureRangeAsync(game, "除外", new(session, 1, 3), new(session, 1, 6), ["X", "A"]);
-        await _store.SaveCaptureRangeAsync(game, "後除外", new(second, 1, 1), new(second, 1, 3), ["Y"]);
+        await _store.SaveCaptureRangeAsync(game, "二", new(session, 1, 6), new(session, 1, 8), ["B"]);
+        await _store.SaveCaptureRangeAsync(game, "三", new(session, 1, 8), new(second, 1, 1), ["B"]);
+        await _store.SaveCaptureRangeAsync(game, "後除外", new(second, 1, 1), new(second, 1, 3), ["Y", "B"]);
+        await _store.SaveCaptureRangeAsync(game, "四", new(second, 1, 3), new(second, 1, 4), ["B"]);
         var selection = new ScenarioArchiveSelection(IncludeTags: ["A", "B"], ExcludeTags: ["X", "Y"]);
         var items = await _store.GetCaptureExportItemsAsync(game, selection);
         Assert.Equal(new[] { "bc", "ghij", "k", "n" }, items.Select(x => x.Text));
@@ -605,8 +676,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         Assert.Empty(await _store.GetCaptureExportItemsAsync(game, selection with { TextSearch = "def" }));
         Assert.Empty(await _store.GetCaptureExportItemsAsync(game, selection with { TextSearch = "bcg" }));
         Assert.Equal("ghij", Assert.Single(await _store.GetCaptureExportItemsAsync(game, selection with { TextSearch = "GHI" })).Text);
-        var baseRange = await _store.SaveCaptureRangeAsync(game, "狭い", new(session, 1, 2), new(session, 1, 7));
-        Assert.Equal(new[] { "c", "g" }, (await _store.GetCaptureExportItemsAsync(game, selection with { RangeId = baseRange })).Select(x => x.Text));
+        Assert.Equal("bc", Assert.Single(await _store.GetCaptureExportItemsAsync(game, selection with { RangeId = baseRange })).Text);
         Assert.Equal(new[] { "abc", "ghij", "k", "nop" }, (await _store.GetCaptureExportItemsAsync(game, new(ExcludeTags: ["X", "Y"]))).Select(x => x.Text));
         await _store.SplitCaptureEventAsync(session, 1, [2, 7]);
         Assert.Equal("bcghijkn", string.Concat((await _store.GetCaptureExportItemsAsync(game, selection)).Select(x => x.Text)));
@@ -633,9 +703,10 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         await Append(session, 2, "全秘密");
         var kept = await _store.SaveScreenshotAsync(new(game, new(session, 1)), Image(), Time);
         var hidden = await _store.SaveScreenshotAsync(new(game, new(session, 2)), Image('b'), Time);
-        await _store.SaveCaptureRangeAsync(game, "対象", new(session, 1, 0), new(session, 2, 3), ["出力"]);
-        await _store.SaveCaptureRangeAsync(game, "部分", new(session, 1, 1), new(session, 1, 3), ["除外"]);
-        await _store.SaveCaptureRangeAsync(game, "全体", new(session, 2, 0), new(session, 2, 3), ["除外"]);
+        await _store.SaveCaptureRangeAsync(game, "対象の前", new(session, 1, 0), new(session, 1, 1), ["出力"]);
+        await _store.SaveCaptureRangeAsync(game, "部分", new(session, 1, 1), new(session, 1, 3), ["出力", "除外"]);
+        await _store.SaveCaptureRangeAsync(game, "対象の後", new(session, 1, 3), new(session, 1, 4), ["出力"]);
+        await _store.SaveCaptureRangeAsync(game, "全体", new(session, 2, 0), new(session, 2, 3), ["出力", "除外"]);
         var selection = new ScenarioArchiveSelection(IncludeTags: ["出力"], ExcludeTags: ["除外"]);
         await ExportFullAsync(game, selection, Output("tags"));
         using (var zip = ZipFile.OpenRead(Output("tags")))
@@ -659,7 +730,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     // kind = "invariant"
     // claim = "無絞込みZIPは同名・重複・隣接・空の全保存区間を元境界とタグ付きで保持し取得回を越えて本文へ対応する"
     // oracle = { type = "contract", ref = "https://github.com/natumekazuki/GameLauncherWithGit/issues/30" }
-    // fault = "区間を名前で統合する、UTF-16境界をずらす、空区間を落とす、または重複区間で本文を増やす"
+    // fault = "区間を名前で統合する、UTF-16境界をずらす、空区間を落とす、または接する区間で本文を増やす"
     // observable = "実ZIPの区間ID・境界・タグ・交差spansとJSONL本文・イベント順"
     // observation_boundary = "consumer"
     // scope = "whole-game archive range definitions and source coordinates"
@@ -675,9 +746,9 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         await Append(second, 1, "次本文");
         await Append(second, 2, "区間外");
         var first = await _store.SaveCaptureRangeAsync(game, "同名", new(session, 1, 1), new(session, 1, 5), ["章", "人物"]);
-        var overlap = await _store.SaveCaptureRangeAsync(game, "同名", new(session, 1, 3), new(second, 1, 2), ["節"]);
         var adjacent = await _store.SaveCaptureRangeAsync(game, "隣接", new(session, 1, 5), new(session, 1, 7));
         var empty = await _store.SaveCaptureRangeAsync(game, "空", new(session, 2, 0), new(session, 2, 2), ["残す"]);
+        var across = await _store.SaveCaptureRangeAsync(game, "同名", new(session, 2, 2), new(second, 1, 2), ["節"]);
         await _store.DeleteCaptureEventsAsync(game, [new(session, 2)]);
         var (other, otherSession) = await StartAsync("other");
         await Append(otherSession, 1);
@@ -691,25 +762,25 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         Assert.Equal(3, manifest.GetProperty("schemaVersion").GetInt32());
         Assert.Equal("utf16_code_unit", manifest.GetProperty("textIndexUnit").GetString());
         var ranges = manifest.GetProperty("ranges").EnumerateArray().ToArray();
-        Assert.Equal(new[] { first, overlap, adjacent, empty }.Select(x => x.ToString()), ranges.Select(x => x.GetProperty("id").GetString()));
-        Assert.Equal(new[] { "同名", "同名", "隣接", "空" }, ranges.Select(x => x.GetProperty("name").GetString()));
+        Assert.Equal(new[] { first, adjacent, empty, across }.Select(x => x.ToString()), ranges.Select(x => x.GetProperty("id").GetString()));
+        Assert.Equal(new[] { "同名", "隣接", "空", "同名" }, ranges.Select(x => x.GetProperty("name").GetString()));
         Assert.Equal(new[] { "人物", "章" }, ranges[0].GetProperty("tags").EnumerateArray().Select(x => x.GetString()));
-        Assert.Equal("節", Assert.Single(ranges[1].GetProperty("tags").EnumerateArray()).GetString());
-        Assert.Empty(ranges[2].GetProperty("tags").EnumerateArray());
-        Assert.Equal("残す", Assert.Single(ranges[3].GetProperty("tags").EnumerateArray()).GetString());
+        Assert.Empty(ranges[1].GetProperty("tags").EnumerateArray());
+        Assert.Equal("残す", Assert.Single(ranges[2].GetProperty("tags").EnumerateArray()).GetString());
+        Assert.Equal("節", Assert.Single(ranges[3].GetProperty("tags").EnumerateArray()).GetString());
         AssertRangePosition(ranges[0].GetProperty("start"), session, 1, 1);
         AssertRangePosition(ranges[0].GetProperty("end"), session, 1, 5);
-        AssertRangePosition(ranges[1].GetProperty("start"), session, 1, 3);
-        AssertRangePosition(ranges[1].GetProperty("end"), second, 1, 2);
-        AssertRangePosition(ranges[2].GetProperty("start"), session, 1, 5);
-        AssertRangePosition(ranges[2].GetProperty("end"), session, 1, 7);
-        AssertRangePosition(ranges[3].GetProperty("start"), session, 2, 0);
-        AssertRangePosition(ranges[3].GetProperty("end"), session, 2, 2);
+        AssertRangePosition(ranges[1].GetProperty("start"), session, 1, 5);
+        AssertRangePosition(ranges[1].GetProperty("end"), session, 1, 7);
+        AssertRangePosition(ranges[2].GetProperty("start"), session, 2, 0);
+        AssertRangePosition(ranges[2].GetProperty("end"), session, 2, 2);
+        AssertRangePosition(ranges[3].GetProperty("start"), session, 2, 2);
+        AssertRangePosition(ranges[3].GetProperty("end"), second, 1, 2);
         Assert.Equal(new[] { ($"{session}:1", 1, 4) }, RangeSpans(ranges[0]));
-        Assert.Equal(new[] { ($"{session}:1", 3, 4), ($"{second}:1", 0, 2) }, RangeSpans(ranges[1]));
-        Assert.Equal(new[] { ($"{session}:1", 5, 2) }, RangeSpans(ranges[2]));
-        Assert.Empty(RangeSpans(ranges[3]));
-        Assert.Equal(new[] { "😀AB", "ABC後次本", "C後", "" }, ranges.Select(x => ReadRangeText(x, rows)));
+        Assert.Equal(new[] { ($"{session}:1", 5, 2) }, RangeSpans(ranges[1]));
+        Assert.Empty(RangeSpans(ranges[2]));
+        Assert.Equal(new[] { ($"{second}:1", 0, 2) }, RangeSpans(ranges[3]));
+        Assert.Equal(new[] { "😀AB", "C後", "", "次本" }, ranges.Select(x => ReadRangeText(x, rows)));
     }
 
     private static void AssertRangePosition(JsonElement position, long session, long sequence, int offset)
@@ -762,13 +833,11 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         var item = (await _store.GetGameCaptureItemsAsync(game)).Single(x => x.Sequence == 1 && x.SessionId == session);
         await _store.SetCaptureLabelsAsync(session, [item.Id], label.Id);
         await _store.SetCaptureSpeakerAsync(session, item.Id, "花");
-        await _store.SaveCaptureRangeAsync(game, "全域", new(session, 1, 0), new(second, 1, 2), ["keep"]);
-        await _store.SaveCaptureRangeAsync(game, "左", new(session, 1, 0), new(session, 1, 2));
-        await _store.SaveCaptureRangeAsync(game, "秘密区間", new(session, 1, 2), new(session, 1, 8), ["X", "秘密タグ"]);
-        await _store.SaveCaptureRangeAsync(game, "右", new(session, 1, 8), new(session, 1, 10));
+        var selected = await _store.SaveCaptureRangeAsync(game, "左", new(session, 1, 0), new(session, 1, 2), ["keep"]);
+        await _store.SaveCaptureRangeAsync(game, "秘密区間", new(session, 1, 2), new(session, 1, 8), ["keep", "X", "秘密タグ"]);
+        await _store.SaveCaptureRangeAsync(game, "右", new(session, 1, 8), new(session, 1, 10), ["keep"]);
         await _store.SaveCaptureRangeAsync(game, "非収録", new(session, 2, 0), new(session, 2, 6), ["X"]);
-        await _store.SaveCaptureRangeAsync(game, "次回", new(second, 1, 0), new(second, 1, 2));
-        var selected = await _store.SaveCaptureRangeAsync(game, "選択", new(session, 1, 1), new(session, 1, 9), ["selected"]);
+        await _store.SaveCaptureRangeAsync(game, "次回", new(second, 1, 0), new(second, 1, 2), ["keep"]);
         var selection = new ScenarioArchiveSelection(IncludeTags: ["keep"], ExcludeTags: ["X"]);
         selection = filter switch
         {
@@ -789,14 +858,15 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         var ranges = manifest.GetProperty("ranges").EnumerateArray().ToArray();
         var expectedNames = filter switch
         {
-            "tags" => new[] { "全域", "左", "選択", "右", "次回" },
-            "range" or "kind" or "label" or "speaker" => ["全域", "左", "選択", "右"],
-            "unclassified" => ["全域", "次回"],
-            "text" => ["全域", "選択", "右"],
+            "tags" => new[] { "左", "右", "次回" },
+            "range" => ["左"],
+            "kind" or "label" or "speaker" => ["左", "右"],
+            "unclassified" => ["次回"],
+            "text" => ["右"],
             _ => []
         };
         Assert.Equal(expectedNames, ranges.Select(x => x.GetProperty("name").GetString()));
-        var expectedText = filter switch { "tags" => "abcdef", "range" => "bc", "unclassified" => "ef", "text" => "cd", "empty" => "", _ => "abcd" };
+        var expectedText = filter switch { "tags" => "abcdef", "range" => "ab", "unclassified" => "ef", "text" => "cd", "empty" => "", _ => "abcd" };
         Assert.Equal(expectedText, string.Concat(rows.SelectMany(x => x.GetProperty("segments").EnumerateArray()).Select(x => x.GetProperty("text").GetString())));
         Assert.DoesNotContain(JsonStrings(manifest), x => x.Contains("秘密区間", StringComparison.Ordinal));
         Assert.DoesNotContain(JsonStrings(manifest), x => x.Contains("秘密タグ", StringComparison.Ordinal));
@@ -804,24 +874,13 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         var selectionInfo = manifest.GetProperty("selection");
         Assert.False(selectionInfo.TryGetProperty("range", out _));
         Assert.Equal(filter is "range" or "empty" ? selected.ToString() : null, selectionInfo.GetProperty("rangeId").GetString());
-        if (filter == "empty") return;
-        var broad = ranges.Single(x => x.GetProperty("name").GetString() == "全域");
-        AssertRangePosition(broad.GetProperty("start"), session, 1, 0);
-        AssertRangePosition(broad.GetProperty("end"), second, 1, 2);
-        Assert.Equal(expectedText, ReadRangeText(broad, rows));
-        var expectedSpans = filter switch
-        {
-            "tags" => new[] { ($"{session}:1", 0, 2), ($"{session}:1", 8, 2), ($"{second}:1", 0, 2) },
-            "range" => [($"{session}:1", 1, 1), ($"{session}:1", 8, 1)],
-            "unclassified" => [($"{second}:1", 0, 2)],
-            "text" => [($"{session}:1", 8, 2)],
-            _ => [($"{session}:1", 0, 2), ($"{session}:1", 8, 2)]
-        };
-        Assert.Equal(expectedSpans, RangeSpans(broad));
         foreach (var range in ranges)
         {
             var name = range.GetProperty("name").GetString();
-            var expected = name switch { "全域" => expectedText, "左" => filter == "range" ? "b" : "ab", "右" => filter == "range" ? "c" : "cd", "選択" => filter == "text" ? "c" : "bc", _ => "ef" };
+            var (expected, source, start) = name switch { "左" => ("ab", session, 0), "右" => ("cd", session, 8), _ => ("ef", second, 0) };
+            AssertRangePosition(range.GetProperty("start"), source, 1, start);
+            AssertRangePosition(range.GetProperty("end"), source, 1, start + 2);
+            Assert.Equal(($"{source}:1", start, 2), Assert.Single(RangeSpans(range)));
             Assert.Equal(expected, ReadRangeText(range, rows));
         }
     }
@@ -876,8 +935,6 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         var outside = await _store.SaveScreenshotAsync(new(game, new(session, 4)), Image('c'), Time.AddMinutes(3));
         var selectedRange = await _store.SaveCaptureRangeAsync(game, "未タグ選択",
             new(session, 1, 1), new(session, 3, 1));
-        await _store.SaveCaptureRangeAsync(game, "重なり",
-            new(session, 1, 2), new(session, 2, 1));
 
         await ExportFullAsync(game, new(RangeId: selectedRange), Output("screenshot-occurrences"));
         using var zip = ZipFile.OpenRead(Output("screenshot-occurrences"));
@@ -1045,7 +1102,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
                 Assert.Equal(JsonValueKind.String, segment.GetProperty("label").GetProperty("id").ValueKind);
         }
 
-        await _store.SaveCaptureRangeAsync(game, "二周目", new(second, 1, 0), new(second, 7, variant[6].Length), ["second"]);
+        var secondRange = await _store.SaveCaptureRangeAsync(game, "二周目", new(second, 1, 0), new(second, 7, variant[6].Length), ["second"]);
         await ExportFullAsync(game, new(IncludeTags: ["second"]), Output("material-second-visit"));
         using (var taggedZip = ZipFile.OpenRead(Output("material-second-visit")))
         using (var taggedMaterial = JsonDocument.Parse(taggedZip.GetEntry("material.json")!.Open()))
@@ -1059,6 +1116,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
                     .GetProperty("text").GetString()));
         }
 
+        await _store.DeleteCaptureRangeAsync(game, secondRange);
         await _store.SaveCaptureRangeAsync(game, "UTF-16 partial", new(second, 1, 2), new(second, 1, 4), ["partial"]);
         await ExportFullAsync(game, new(IncludeTags: ["partial"]), Output("material-partial"));
         using var partialZip = ZipFile.OpenRead(Output("material-partial"));

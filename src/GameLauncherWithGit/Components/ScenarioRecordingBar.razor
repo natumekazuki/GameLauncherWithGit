@@ -1,5 +1,5 @@
 <div class="scenario-recording-bar">
-    <span role="status">@StatusLabel</span>
+    <span role="status">@StatusLabel(State)</span>
     @if (ShowControls)
     {
         <div class="scenario-recording-actions" aria-label="記録と経路">
@@ -26,7 +26,8 @@
     [Parameter] public RenderFragment? ChildContent { get; set; }
 
     private ElementReference _pauseButton;
-    private string StatusLabel => State switch
+    /// <summary>狭幅と広幅の操作欄で同じ記録状態の文言を使う。</summary>
+    public static string StatusLabel(ScenarioRecordingDisplay state) => state switch
     {
         ScenarioRecordingDisplay.Unconfigured => "記録未設定",
         ScenarioRecordingDisplay.Preparing => "記録を準備中",

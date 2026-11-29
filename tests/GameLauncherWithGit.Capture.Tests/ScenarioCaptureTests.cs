@@ -668,7 +668,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Empty(await upgraded.GetCaptureRangesAsync(profile.Id));
         var end = (await _store.GetCaptureItemsAsync(second))[0].EndPosition;
         var id = await _store.SaveCaptureRangeAsync(profile.Id, " 自由な章名 ", old.StartPosition, end);
-        await _store.SaveCaptureRangeAsync(profile.Id, "自由な章名", new(first, 0, 0), end);
+        await _store.SaveCaptureRangeAsync(profile.Id, "自由な章名", new(first, 0, 0), old.StartPosition);
         var all = await _store.GetGameCaptureItemsAsync(profile.Id, 0);
         Assert.Equal(207, all.Count);
         Assert.Equal(new[] { "範囲の前", "「一章」", "「二章」" }, all.Take(3).Select(x => x.Text));
@@ -690,6 +690,55 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(2, (await reopened.GetCaptureRangesAsync(profile.Id)).Count);
         Assert.All(await reopened.GetCaptureRangesAsync(profile.Id), x => Assert.Equal("自由な章名", x.Name));
         Assert.Equal(all, await reopened.GetGameCaptureItemsAsync(profile.Id, 0));
+    }
+
+    // @test-value v2
+    // kind = "invariant"
+    // claim = "新規区間は記録先ごとの半開区間として重複を拒否し、区間未登録の判定は検索・ページ分割より先に行う"
+    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#記録範囲の本文と任意区間" }
+    // fault = "重複した同時登録が両方成功する、端の接触や同名を拒否する、全履歴の未登録本文を拾えない"
+    // observable = "同一・部分・包含の拒否、接触と他記録先の許可、競合後の保存件数、ページ前後の本文"
+    // observation_boundary = "public-boundary"
+    // scope = "記録範囲ごとの区間登録と本文の抽出"
+    // lifecycle = "permanent"
+    // @end-test-value
+    [Fact]
+    public async Task NewRangesRejectOverlapAtomicallyAndUnregisteredFilteringPrecedesPaging()
+    {
+        var (game, session) = await StartAsync();
+        for (var i = 1; i <= 6; i++) await _store.AppendCaptureAsync(session, Receive(i, $"本文{i}abc"), new());
+        CapturePosition At(long seq, int offset) => new(session, seq, offset);
+        await _store.SaveCaptureRangeAsync(game.Id, "同名", At(3, 1), At(3, 4));
+        await _store.SaveCaptureRangeAsync(game.Id, "同名", At(3, 4), At(4, 0));
+        foreach (var (start, end) in new[] { (At(3, 1), At(3, 4)), (At(3, 0), At(3, 2)), (At(2, 0), At(4, 1)), (At(3, 2), At(3, 3)), (At(2, 0), At(5, 2)) })
+            await Assert.ThrowsAsync<CaptureRangeConflictException>(() => _store.SaveCaptureRangeAsync(game.Id, "重なり", start, end));
+        var first = (await _store.GetGameCaptureItemsAsync(game.Id, limit: 2, latest: true, textSearch: "本文", unregisteredOnly: true)).ToArray();
+        Assert.Equal(new long[] { 5, 6 }, first.Select(item => item.Sequence));
+        var older = await _store.GetGameCaptureItemsAsync(game.Id, limit: 3, latest: true, before: first[0].StartPosition, unregisteredOnly: true);
+        Assert.Equal(new long[] { 1, 2, 4 }, older.Select(item => item.Sequence));
+        await _store.UpsertAsync(new("range-other", "別記録", "other.exe", null, null, null, GameCardStatus.Unknown));
+        var other = await _store.GetOrCreateCaptureProfileAsync("range-other");
+        var otherSession = await _store.BeginCaptureSessionAsync(other.Id);
+        await _store.AppendCaptureAsync(otherSession, Receive(3, "別記録abc"), new());
+        await _store.SaveCaptureRangeAsync(other.Id, "同名", new(otherSession, 3, 1), new(otherSession, 3, 4));
+        Assert.Single(await _store.GetCaptureRangesAsync(other.Id));
+        var branch = await _store.GetOrCreateBranchRecordIdAsync(game.Id, "synthetic-repository", "refs/heads/other");
+        var branchSession = await _store.BeginCaptureSessionAsync(branch);
+        await _store.AppendCaptureAsync(branchSession, Receive(3, "別枝の本文"), new());
+        await _store.SaveCaptureRangeAsync(branch, "同名", new(branchSession, 3, 1), new(branchSession, 3, 4));
+        Assert.Single(await _store.GetCaptureRangesAsync(branch));
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<bool> SaveConcurrentAsync(string name)
+        {
+            await release.Task;
+            try { await _store.SaveCaptureRangeAsync(game.Id, name, At(5, 0), At(6, 0)); return true; }
+            catch (CaptureRangeConflictException) { return false; }
+        }
+        var writers = new[] { Task.Run(() => SaveConcurrentAsync("PC")), Task.Run(() => SaveConcurrentAsync("Web")) };
+        release.SetResult();
+        Assert.Single(await Task.WhenAll(writers), saved => saved);
+        Assert.Equal(3, (await _store.GetCaptureRangesAsync(game.Id)).Count);
     }
 
     // @test-value v2
