@@ -19,6 +19,69 @@ public sealed class GameLibraryRegistrationTests : IAsyncDisposable
         _store = new(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory.FullName, "library.db"));
     }
 
+    [Fact]
+    public async Task RepositoryPathsReadLegacyDataAndSaveOnlyTheCurrentColumn()
+    {
+        var databasePath = Path.Combine(_directory.FullName, "library.db");
+        var legacy = Game("legacy");
+        var legacyToClear = Game("legacy-to-clear");
+        var oldPath = Path.Combine(_directory.FullName, "old-repository");
+        var newPath = Path.Combine(_directory.FullName, "new-repository");
+        var current = Game("current") with { RelatedRepositoryPath = newPath };
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Pooling = false
+        }.ConnectionString);
+        await connection.OpenAsync();
+        await using (var seed = connection.CreateCommand())
+        {
+            seed.CommandText = """
+                CREATE TABLE Games (
+                    Id TEXT NOT NULL PRIMARY KEY, Title TEXT NOT NULL, ExecutablePath TEXT NOT NULL,
+                    RelatedRepositoryPathsJson TEXT NOT NULL, LastPlayedAt TEXT NULL, Status INTEGER NOT NULL,
+                    CreatedAt TEXT NOT NULL, UpdatedAt TEXT NOT NULL
+                );
+                INSERT INTO Games (Id, Title, ExecutablePath, RelatedRepositoryPathsJson, Status, CreatedAt, UpdatedAt)
+                VALUES ($changeId, $changeId, '', $legacy, 0, '', ''), ($clearId, $clearId, '', $legacy, 0, '', '');
+                """;
+            seed.Parameters.AddWithValue("$legacy", System.Text.Json.JsonSerializer.Serialize(new[] { oldPath }));
+            seed.Parameters.AddWithValue("$changeId", legacy.Id);
+            seed.Parameters.AddWithValue("$clearId", legacyToClear.Id);
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        await using (var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, databasePath))
+        {
+            var inherited = await reopened.FindByIdAsync(legacy.Id);
+            Assert.NotNull(inherited);
+            Assert.Equal(oldPath, inherited.RelatedRepositoryPath);
+            await reopened.UpsertWithSaveLinksAsync(inherited with { RelatedRepositoryPath = newPath }, []);
+            Assert.Equal(oldPath, (await reopened.FindByIdAsync(legacyToClear.Id))?.RelatedRepositoryPath);
+            await reopened.UpsertWithSaveLinksAsync(legacyToClear, []);
+        }
+        await _store.InsertWithSaveLinksAsync(current, []);
+        await AssertSavedPathAsync(current.Id, newPath);
+        await AssertSavedPathAsync(legacy.Id, newPath);
+        await AssertSavedPathAsync(legacyToClear.Id, null);
+
+        async Task AssertSavedPathAsync(string id, string? expectedPath)
+        {
+            await using var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, databasePath);
+            var saved = await reopened.FindByIdAsync(id);
+            Assert.NotNull(saved);
+            Assert.Equal(expectedPath, saved.RelatedRepositoryPath);
+
+            await using var query = connection.CreateCommand();
+            query.CommandText = "SELECT RelatedRepositoryPath, RelatedRepositoryPathsJson FROM Games WHERE Id = $id";
+            query.Parameters.AddWithValue("$id", id);
+            await using var row = await query.ExecuteReaderAsync();
+            Assert.True(await row.ReadAsync());
+            Assert.Equal(expectedPath, row.IsDBNull(0) ? null : row.GetString(0));
+            Assert.Equal("", row.GetString(1));
+        }
+    }
+
     // @test-value v2
     // kind = "invariant"
     // claim = "新規登録の成功後、ゲームとセーブリンク定義を読み出せるが実リンクは存在しない"
