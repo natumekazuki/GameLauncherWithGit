@@ -8,7 +8,11 @@ public interface IGameLibraryStore
 
 	Task<GameCardItem?> FindByIdAsync(string gameId, CancellationToken cancellationToken = default);
 
-	Task UpsertAsync(GameCardItem game, CancellationToken cancellationToken = default);
+	Task SetLastPlayedAtAsync(string gameId, DateTimeOffset lastPlayedAt, CancellationToken cancellationToken = default);
+
+	Task SetStatusAsync(string gameId, GameCardStatus status, CancellationToken cancellationToken = default);
+
+	Task SetPinnedAsync(string gameId, bool isPinned, CancellationToken cancellationToken = default);
 
 	/// <summary>
 	/// Inserts a new game and its validated links in one transaction. An existing game ID or a link write failure aborts the insert.
@@ -18,9 +22,9 @@ public interface IGameLibraryStore
 		IReadOnlyList<GameSaveLinkItem> links,
 		CancellationToken cancellationToken = default);
 
-	Task UpsertWithSaveLinksAsync(
+	Task<GameCardItem?> UpdateAsync(
 		GameCardItem game,
-		IReadOnlyList<GameSaveLinkItem> links,
+		IReadOnlyList<GameSaveLinkItem>? links,
 		CancellationToken cancellationToken = default);
 
 	Task DeleteAsync(string gameId, CancellationToken cancellationToken = default);
