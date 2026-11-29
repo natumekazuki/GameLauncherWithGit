@@ -1274,7 +1274,8 @@ public sealed class ScenarioCaptureTests : IDisposable
         await StartAsync();
         var game = (await _store.FindByIdAsync("game"))! with { RelatedRepositoryPath = "C:\\repository", IsPinned = true };
         GameSaveLinkItem[] links = [new("link", "game", "セーブ", "C:\\local", "C:\\target", 0, true)];
-        await _store.UpsertWithSaveLinksAsync(game, links);
+        await _store.SetPinnedAsync(game.Id, game.IsPinned);
+        await _store.UpdateAsync(game, links);
         var time = DateTimeOffset.UtcNow;
         await _store.AppendAsync(new(0, "repo", RepositorySyncHistoryStatus.Succeeded, time, time, 0, "pull", "fixture"));
         var history = (await _store.GetLatestByRepositoryIdsAsync(["repo"], 10))["repo"];

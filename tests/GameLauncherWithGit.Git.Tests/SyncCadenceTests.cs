@@ -972,9 +972,11 @@ public sealed class SyncCadenceTests
         public void SetState(RepositorySyncState state) { }
         public void Dispose() => Sync.Dispose();
         public Task<GameCardItem?> FindByIdAsync(string gameId, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task UpsertAsync(GameCardItem game, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task SetLastPlayedAtAsync(string gameId, DateTimeOffset lastPlayedAt, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task SetStatusAsync(string gameId, GameCardStatus status, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task SetPinnedAsync(string gameId, bool isPinned, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task InsertWithSaveLinksAsync(GameCardItem game, IReadOnlyList<GameSaveLinkItem> links, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task UpsertWithSaveLinksAsync(GameCardItem game, IReadOnlyList<GameSaveLinkItem> links, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<GameCardItem?> UpdateAsync(GameCardItem game, IReadOnlyList<GameSaveLinkItem>? links, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task DeleteAsync(string gameId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task SaveAsync(AppSettings settings, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<GitCommandResult> CheckAvailabilityAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();

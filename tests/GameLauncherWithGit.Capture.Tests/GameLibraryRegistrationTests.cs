@@ -56,9 +56,9 @@ public sealed class GameLibraryRegistrationTests : IAsyncDisposable
             var inherited = await reopened.FindByIdAsync(legacy.Id);
             Assert.NotNull(inherited);
             Assert.Equal(oldPath, inherited.RelatedRepositoryPath);
-            await reopened.UpsertWithSaveLinksAsync(inherited with { RelatedRepositoryPath = newPath }, []);
+            await reopened.UpdateAsync(inherited with { RelatedRepositoryPath = newPath }, []);
             Assert.Equal(oldPath, (await reopened.FindByIdAsync(legacyToClear.Id))?.RelatedRepositoryPath);
-            await reopened.UpsertWithSaveLinksAsync(legacyToClear, []);
+            await reopened.UpdateAsync(legacyToClear, []);
         }
         await _store.InsertWithSaveLinksAsync(current, []);
         await AssertSavedPathAsync(current.Id, newPath);
@@ -224,9 +224,103 @@ public sealed class GameLibraryRegistrationTests : IAsyncDisposable
         Assert.Equal(link, Assert.Single(await _store.GetByGameIdAsync(game.Id)));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task EditPreservesLaterCardUpdatesAndCannotRecreateADeletedGame(bool withLinks, bool deleted)
+    {
+        var game = Game("editing");
+        await _store.InsertWithSaveLinksAsync(game, []);
+        await _store.GetOrCreateCaptureProfileAsync(game.Id);
+        var link = Link("new-link", game.Id, 0);
+        var dependencies = new RegistrationDependencies();
+        var saveLinks = new SaveLinkService(_store, dependencies, NullLogger<SaveLinkService>.Instance);
+        var games = new GameLibraryService(_store, saveLinks, dependencies, dependencies,
+            NullLogger<GameLibraryService>.Instance, Path.Combine(_directory.FullName, "thumbnails"));
+        var beforeLaunch = DateTimeOffset.Now;
+
+        // Thumbnail preparation runs after the edit has read the original card, but before it writes to SQLite.
+        Task<string?>? concurrentUpdate = null;
+        dependencies.CreateThumbnail = () => concurrentUpdate = UpdateBeforeSaveAsync();
+
+        var input = new GameEditInput("renamed", "new.exe", null, "synthetic.jpg", false);
+        var saved = withLinks
+            ? await games.UpdateWithSaveLinksAsync(game.Id, input, [new(link.Id, link.DisplayName, link.LocalPath, link.TargetPath, link.EnsureOnLaunch)])
+            : await games.UpdateAsync(game.Id, input);
+        Assert.NotNull(concurrentUpdate);
+        await concurrentUpdate;
+
+        if (deleted)
+        {
+            Assert.Null(saved);
+            Assert.Null(await _store.FindByIdAsync(game.Id));
+            Assert.Empty(await _store.GetByGameIdAsync(game.Id));
+            return;
+        }
+
+        Assert.NotNull(saved);
+        Assert.Equal(saved, await _store.FindByIdAsync(game.Id));
+        Assert.Equal(input.Title, saved.Title);
+        Assert.Equal(input.ExecutablePath, saved.ExecutablePath);
+        Assert.True(saved.IsPinned);
+        Assert.Equal(GameCardStatus.Synced, saved.Status);
+        Assert.InRange(saved.LastPlayedAt!.Value, beforeLaunch, DateTimeOffset.Now);
+        Assert.Equal(withLinks ? new[] { link } : [], await _store.GetByGameIdAsync(game.Id));
+
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(_directory.FullName, "library.db"),
+            Pooling = false
+        }.ConnectionString);
+        await connection.OpenAsync();
+        await using var query = connection.CreateCommand();
+        query.CommandText = "SELECT Title FROM CaptureGames WHERE CurrentGameId = $id";
+        query.Parameters.AddWithValue("$id", game.Id);
+        Assert.Equal(input.Title, await query.ExecuteScalarAsync());
+
+        async Task<string?> UpdateBeforeSaveAsync()
+        {
+            if (deleted)
+                Assert.True(await games.DeleteAsync(game.Id));
+            await games.SetPinnedAsync(game.Id, true);
+            await games.SetStatusAsync(game.Id, GameCardStatus.Synced);
+            await games.MarkLaunchedAsync(game.Id);
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task DeleteDuringLinkedEditRestoresTheUnlinkedFolderWithoutRecreatingTheGame()
+    {
+        var game = Game("editing");
+        var link = Link("old-link", game.Id, 0);
+        await _store.InsertWithSaveLinksAsync(game, [link]);
+        var dependencies = new RegistrationDependencies
+        {
+            Unlink = () => _store.DeleteAsync(game.Id),
+            ActiveLinks = [link.LocalPath]
+        };
+        var saveLinks = new SaveLinkService(_store, dependencies, NullLogger<SaveLinkService>.Instance);
+        var games = new GameLibraryService(_store, saveLinks, dependencies, dependencies,
+            NullLogger<GameLibraryService>.Instance, Path.Combine(_directory.FullName, "thumbnails"));
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            games.UpdateWithSaveLinksAsync(game.Id, new("renamed", "", null, null, false), []));
+
+        Assert.Contains("リンク解除をロールバック", failure.Message);
+        Assert.Equal(link.LocalPath, Assert.Single(dependencies.ActiveLinks!));
+        Assert.Null(await _store.FindByIdAsync(game.Id));
+        Assert.Empty(await _store.GetByGameIdAsync(game.Id));
+    }
+
     private sealed class RegistrationDependencies : ILocalSaveLinkOperator, IGitService, IThumbnailService
     {
         public int LinkOperations { get; private set; }
+        public Func<Task<string?>>? CreateThumbnail { get; set; }
+        public Func<Task>? Unlink { get; init; }
+        public HashSet<string>? ActiveLinks { get; init; }
 
         private Task<T> UnexpectedLinkOperation<T>()
         {
@@ -236,16 +330,26 @@ public sealed class GameLibraryRegistrationTests : IAsyncDisposable
 
         public Task<JunctionEnsureResult> EnsureJunctionAsync(string localPath, string targetPath, CancellationToken cancellationToken) =>
             UnexpectedLinkOperation<JunctionEnsureResult>();
-        public Task<JunctionRemoveResult> RemoveJunctionWithRestoreAsync(string localPath, string targetPath, CancellationToken cancellationToken) =>
-            UnexpectedLinkOperation<JunctionRemoveResult>();
-        public Task<JunctionEnsureResult> RestoreJunctionAsync(string localPath, string targetPath, CancellationToken cancellationToken) =>
-            UnexpectedLinkOperation<JunctionEnsureResult>();
+        public async Task<JunctionRemoveResult> RemoveJunctionWithRestoreAsync(string localPath, string targetPath, CancellationToken cancellationToken)
+        {
+            if (ActiveLinks is null) return await UnexpectedLinkOperation<JunctionRemoveResult>();
+            var removed = ActiveLinks.Remove(localPath);
+            if (Unlink is not null) await Unlink();
+            return new(true, "removed", DidChangeLocalPath: removed);
+        }
+        public Task<JunctionEnsureResult> RestoreJunctionAsync(string localPath, string targetPath, CancellationToken cancellationToken)
+        {
+            if (ActiveLinks is null) return UnexpectedLinkOperation<JunctionEnsureResult>();
+            ActiveLinks.Add(localPath);
+            return Task.FromResult(new JunctionEnsureResult(true, "restored"));
+        }
         public Task<DirectoryHydrationResult> HydrateDirectoryAsync(string targetPath, CancellationToken cancellationToken) =>
             UnexpectedLinkOperation<DirectoryHydrationResult>();
         public Task<GitCommandResult> CheckAvailabilityAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<GitCommandResult> RunAsync(string repositoryPath, IReadOnlyList<string> arguments, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
-        public Task<string?> CreateThumbnailAsync(string sourceImagePath, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<string?> CreateThumbnailAsync(string sourceImagePath, CancellationToken cancellationToken) =>
+            CreateThumbnail?.Invoke() ?? throw new NotSupportedException();
     }
 
     private sealed class CancelAfterFirstUnlink(GameSaveLinkItem[] links, CancellationTokenSource cancellation)

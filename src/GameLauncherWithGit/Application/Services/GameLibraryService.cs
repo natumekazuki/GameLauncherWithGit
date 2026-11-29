@@ -91,43 +91,14 @@ public sealed class GameLibraryService : IGameLibraryService
 		return _store.GetAllAsync(cancellationToken);
 	}
 
-	public async Task MarkLaunchedAsync(string gameId, CancellationToken cancellationToken = default)
-	{
-		var game = await _store.FindByIdAsync(gameId, cancellationToken);
-		if (game is null)
-		{
-			return;
-		}
+	public Task MarkLaunchedAsync(string gameId, CancellationToken cancellationToken = default) =>
+		_store.SetLastPlayedAtAsync(gameId, DateTimeOffset.Now, cancellationToken);
 
-		await _store.UpsertAsync(
-			game with
-			{
-				LastPlayedAt = DateTimeOffset.Now
-			},
-			cancellationToken);
-	}
+	public Task SetStatusAsync(string gameId, GameCardStatus status, CancellationToken cancellationToken = default) =>
+		_store.SetStatusAsync(gameId, status, cancellationToken);
 
-	public async Task SetStatusAsync(string gameId, GameCardStatus status, CancellationToken cancellationToken = default)
-	{
-		var game = await _store.FindByIdAsync(gameId, cancellationToken);
-		if (game is null)
-		{
-			return;
-		}
-
-		await _store.UpsertAsync(game with { Status = status }, cancellationToken);
-	}
-
-	public async Task SetPinnedAsync(string gameId, bool isPinned, CancellationToken cancellationToken = default)
-	{
-		var game = await _store.FindByIdAsync(gameId, cancellationToken);
-		if (game is null)
-		{
-			return;
-		}
-
-		await _store.UpsertAsync(game with { IsPinned = isPinned }, cancellationToken);
-	}
+	public Task SetPinnedAsync(string gameId, bool isPinned, CancellationToken cancellationToken = default) =>
+		_store.SetPinnedAsync(gameId, isPinned, cancellationToken);
 
 	public async Task<bool> DeleteAsync(string gameId, CancellationToken cancellationToken = default)
 	{
@@ -160,8 +131,10 @@ public sealed class GameLibraryService : IGameLibraryService
 			updateContext.NormalizedInput,
 			cancellationToken);
 
-		await _store.UpsertAsync(updated, cancellationToken);
-		return updated;
+		var saved = await _store.UpdateAsync(updated, links: null, cancellationToken);
+		if (saved is null && updated.ThumbnailPath != updateContext.Original.ThumbnailPath)
+			TryDeleteManagedThumbnail(updated.ThumbnailPath);
+		return saved;
 	}
 
 	public async Task<GameCardItem?> UpdateWithSaveLinksAsync(
@@ -185,7 +158,16 @@ public sealed class GameLibraryService : IGameLibraryService
 				updateContext.Original,
 				updateContext.NormalizedInput,
 				cancellationToken);
-			await _store.UpsertWithSaveLinksAsync(updated, normalizedSaveLinks, cancellationToken);
+			var saved = await _store.UpdateAsync(updated, normalizedSaveLinks, cancellationToken);
+			if (saved is not null)
+				return saved;
+
+			if (unlinkedLinks.Count > 0)
+				throw new InvalidOperationException("編集対象のゲームが見つかりません。");
+
+			if (updated.ThumbnailPath != updateContext.Original.ThumbnailPath)
+				TryDeleteManagedThumbnail(updated.ThumbnailPath);
+			return null;
 		}
 		catch (Exception ex)
 		{
@@ -216,8 +198,6 @@ public sealed class GameLibraryService : IGameLibraryService
 				$"ゲーム保存に失敗し、リンク解除ロールバックにも失敗しました。gameId={gameId}, rollbackReason={rollbackError}, reason={ex.Message}",
 				ex);
 		}
-
-		return updated;
 	}
 
 	private async Task<PreparedUpdateContext?> PrepareUpdateContextAsync(

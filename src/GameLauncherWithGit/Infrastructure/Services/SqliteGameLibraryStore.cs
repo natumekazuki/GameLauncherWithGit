@@ -82,23 +82,29 @@ public sealed partial class SqliteGameLibraryStore : IGameLibraryStore, IReposit
 		await transaction.CommitAsync(cancellationToken);
 	}
 
-	public Task InsertWithSaveLinksAsync(
-		GameCardItem game,
-		IReadOnlyList<GameSaveLinkItem> links,
-		CancellationToken cancellationToken = default) =>
-		WriteGameWithSaveLinksAsync(game, links, updateExisting: false, cancellationToken);
+	public Task SetLastPlayedAtAsync(string gameId, DateTimeOffset lastPlayedAt, CancellationToken cancellationToken = default) =>
+		UpdateGameFieldAsync(gameId, "LastPlayedAt", lastPlayedAt.ToString("O"), cancellationToken);
 
-	public Task UpsertWithSaveLinksAsync(
-		GameCardItem game,
-		IReadOnlyList<GameSaveLinkItem> links,
-		CancellationToken cancellationToken = default) =>
-		WriteGameWithSaveLinksAsync(game, links, updateExisting: true, cancellationToken);
+	public Task SetStatusAsync(string gameId, GameCardStatus status, CancellationToken cancellationToken = default) =>
+		UpdateGameFieldAsync(gameId, "Status", (int)status, cancellationToken);
 
-	private async Task WriteGameWithSaveLinksAsync(
+	public Task SetPinnedAsync(string gameId, bool isPinned, CancellationToken cancellationToken = default) =>
+		UpdateGameFieldAsync(gameId, "IsPinned", isPinned ? 1 : 0, cancellationToken);
+
+	private async Task UpdateGameFieldAsync(string gameId, string column, object value, CancellationToken cancellationToken)
+	{
+		await EnsureInitializedAsync(cancellationToken);
+		await using var connection = await OpenConnectionAsync(cancellationToken);
+		await using var command = CaptureCommand(connection, null,
+			$"UPDATE Games SET {column} = $value, UpdatedAt = $updatedAt WHERE Id = $id",
+			("$value", value), ("$updatedAt", DateTimeOffset.Now.ToString("O")), ("$id", gameId));
+		await command.ExecuteNonQueryAsync(cancellationToken);
+	}
+
+	public async Task InsertWithSaveLinksAsync(
 		GameCardItem game,
 		IReadOnlyList<GameSaveLinkItem> links,
-		bool updateExisting,
-		CancellationToken cancellationToken)
+		CancellationToken cancellationToken = default)
 	{
 		await EnsureInitializedAsync(cancellationToken);
 
@@ -112,7 +118,7 @@ public sealed partial class SqliteGameLibraryStore : IGameLibraryStore, IReposit
 		var now = DateTimeOffset.Now.ToString("O");
 		await using var connection = await OpenConnectionAsync(cancellationToken);
 		await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
-		await WriteGameInternalAsync(connection, transaction, normalizedGame, now, cancellationToken, updateExisting);
+		await WriteGameInternalAsync(connection, transaction, normalizedGame, now, cancellationToken, updateExisting: false);
 		await ReplaceSaveLinksByGameIdInternalAsync(
 			connection,
 			transaction,
@@ -120,6 +126,41 @@ public sealed partial class SqliteGameLibraryStore : IGameLibraryStore, IReposit
 			links,
 			cancellationToken);
 		await transaction.CommitAsync(cancellationToken);
+	}
+
+	public async Task<GameCardItem?> UpdateAsync(
+		GameCardItem game,
+		IReadOnlyList<GameSaveLinkItem>? links,
+		CancellationToken cancellationToken = default)
+	{
+		await EnsureInitializedAsync(cancellationToken);
+		await using var connection = await OpenConnectionAsync(cancellationToken);
+		await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+		await using var command = CaptureCommand(connection, transaction, """
+			UPDATE Games SET Title = $title, ExecutablePath = $executablePath, RelatedRepositoryPath = $repositoryPath,
+			    RelatedRepositoryPathsJson = '', ThumbnailPath = $thumbnailPath, UpdatedAt = $updatedAt
+			WHERE Id = $id
+			RETURNING Id, Title, ExecutablePath, RelatedRepositoryPath, RelatedRepositoryPathsJson, ThumbnailPath, LastPlayedAt, Status, IsPinned;
+			""", ("$title", game.Title), ("$executablePath", game.ExecutablePath),
+			("$repositoryPath", NormalizeSingleRepositoryPath(game.RelatedRepositoryPath)),
+			("$thumbnailPath", NormalizeThumbnailPath(game.ThumbnailPath)),
+			("$updatedAt", DateTimeOffset.Now.ToString("O")), ("$id", game.Id));
+
+		GameCardItem saved;
+		await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+		{
+			if (!await reader.ReadAsync(cancellationToken))
+				return null;
+
+			saved = MapGame(reader);
+		}
+
+		await UpdateCaptureGameTitleAsync(connection, transaction, saved, cancellationToken);
+		if (links is not null)
+			await ReplaceSaveLinksByGameIdInternalAsync(connection, transaction, saved.Id, links, cancellationToken);
+
+		await transaction.CommitAsync(cancellationToken);
+		return saved;
 	}
 
 	public async Task DeleteAsync(string gameId, CancellationToken cancellationToken = default)
@@ -562,6 +603,12 @@ public sealed partial class SqliteGameLibraryStore : IGameLibraryStore, IReposit
 		command.Parameters.AddWithValue("$updatedAt", timestamp);
 
 		await command.ExecuteNonQueryAsync(cancellationToken);
+		await UpdateCaptureGameTitleAsync(connection, transaction, game, cancellationToken);
+	}
+
+	private static async Task UpdateCaptureGameTitleAsync(
+		SqliteConnection connection, SqliteTransaction? transaction, GameCardItem game, CancellationToken cancellationToken)
+	{
 		await using var captureTitle = CaptureCommand(connection, transaction,
 			"UPDATE CaptureGames SET Title=$title WHERE CurrentGameId=$game", ("$title", game.Title), ("$game", game.Id));
 		await captureTitle.ExecuteNonQueryAsync(cancellationToken);
