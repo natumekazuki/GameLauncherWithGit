@@ -2,7 +2,6 @@ using GameLauncherWithGit.Application.Models;
 using GameLauncherWithGit.Capture.Tests.Fixtures;
 using GameLauncherWithGit.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Logging.Abstractions;
 using System.IO.Compression;
 using System.Text.Json;
 using Xunit;
@@ -104,7 +103,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         await _store.DeleteEventScreenshotAsync(game, first, new(unique.ImageId, unique.CapturedAt));
 
         // 別のストアで再読込し、実際のZIPと受信イベント単位のPNG取得結果を照合する。
-        await using var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Path.Combine(_directory, "library.db"));
+        await using var reopened = _database.OpenStore();
         var counts = await reopened.GetScreenshotCountsAsync(game, [first, other]);
         Assert.Equal(0, counts[first]);
         Assert.Equal(1, counts[other]);
@@ -130,7 +129,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         await Append(session, 1);
         var key = new CaptureEventKey(session, 1);
         var saved = await _store.SaveScreenshotAsync(new(game, key), Image(), Time);
-        await using var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "library.db")}");
+        await using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = """
@@ -607,7 +606,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         var id = await _store.SaveCaptureRangeAsync(game, "区間", new(session, 1, 0), new(session, 1, 2), [" 重要 ", "重要", "Tag", "tag"]);
         var otherId = await _store.SaveCaptureRangeAsync(other, "別区間", new(otherSession, 1, 0), new(otherSession, 1, 3), ["重要"]);
         Assert.Equal(new[] { "Tag", "tag", "重要" }, Assert.Single(await _store.GetCaptureRangesAsync(game)).Tags);
-        var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, _database.DatabasePath);
+        var reopened = _database.OpenStore();
         Assert.Equal(new[] { "Tag", "tag", "重要" }, Assert.Single(await reopened.GetCaptureRangesAsync(game)).Tags);
         foreach (var invalid in new[] { " ", "a\nb", "a\rb" })
             await Assert.ThrowsAsync<ArgumentException>(() => _store.UpdateCaptureRangeAsync(game, id, "変更", [invalid]));
