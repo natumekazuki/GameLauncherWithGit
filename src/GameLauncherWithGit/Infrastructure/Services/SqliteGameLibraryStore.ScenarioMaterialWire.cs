@@ -72,7 +72,7 @@ internal static class ScenarioMaterialWireAdapter
         Identifier(version.CaptureGameId), version.Revision, version.MatchingRevision);
     private static ScenarioMaterialWireReference ToWire(ScenarioOccurrenceRef reference) => new(
         Identifier(reference.CaptureGameId), Identifier(reference.SessionId), reference.ReceiveSequence, reference.StartUtf16, reference.LengthUtf16);
-    private static ScenarioMaterialWirePosition ToWire(CapturePosition position) => new(Identifier(position.SessionId), position.Sequence, position.Offset);
+    public static ScenarioMaterialWirePosition ToWire(CapturePosition position) => new(Identifier(position.SessionId), position.Sequence, position.Offset);
     private static string Identifier(long value) => value.ToString(CultureInfo.InvariantCulture);
     private static string? Identifier(long? value) => value.HasValue ? Identifier(value.Value) : null;
     public static string? KindName(CaptureKind? kind) => kind switch

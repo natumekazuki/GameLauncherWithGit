@@ -10,7 +10,7 @@ pwsh -File scripts/configure-scenario-mcp.ps1 -DataDirectory 'C:\path\to\app-dat
 
 1. `scenario-mcp.json` が作成されたら、必要な権限のキーを選ぶ。全資料が不要なクライアントには `StructureKey` のみを設定する。スクリプトはキーを表示しない。
 2. アプリを起動し、クライアントに `http://127.0.0.1:47831/mcp`（ポート未変更時）と `Authorization: Bearer <選んだキー>` を設定する。Streamable HTTP と Bearer ヘッダーの手動設定に対応するクライアントが必要。OAuth 専用クライアントには対応しない。
-3. `scenario_games` で作品IDを調べ、`scenario_snapshot` で資料を読む。枝別の資料は[ブランチ別の記録を読む](#ブランチ別の記録を読む)を参照する。
+3. `scenario_games` で作品IDを調べ、`scenario_snapshot` で資料を読む。画面と同じフロー図は [`scenario_range_flow`](#フロー図を読む) で取得する。枝別の資料は[ブランチ別の記録を読む](#ブランチ別の記録を読む)を参照する。
 
 停止中に同じスクリプトを `-Action Rotate` で実行すると両キーを更新し、`-Action Disable` で無効化する。いずれも次回起動時に反映する。キーをプロンプト、コマンド履歴、リポジトリ、共有設定、問い合わせ記録に貼り付けない。
 
@@ -40,7 +40,15 @@ resource template `scenario://material/{gameId}/{revision}/{matchingRevision}` �
 
 `scenario_games` は従来通り作品の ID を返す。`scenario_history_scopes` にその ID を渡すと、保存済みの記録範囲ごとの `captureGameId` と論理ブランチの `branchRef` を返す。リポジトリのパス、作品名、本文は返さない。関連リポジトリ未設定の通常記録と、枝の出典を持たない従来の記録の `branchRef` は `null` で、元の ID は変わらない。この呼び出しは記録範囲を作成しない。
 
-返された `captureGameId` を既存の snapshot/出力ツールの `gameId` として渡す。版、出現位置、画像はその一つの記録範囲に属し、別の枝や従来の記録へ付け替えられない。ID の形式、リソース URI、二つの認証レベルは変更しない。
+返された `captureGameId` を資料やフロー図を読むツールの `gameId` として渡す。版、出現位置、画像はその一つの記録範囲に属し、別の枝や従来の記録へ付け替えられない。ID の形式、リソース URI、二つの認証レベルは変更しない。
+
+## フロー図を読む
+
+`scenario_range_flow({ "gameId": "<captureGameId>" })` は、PC・記録Webの「フロー」で使う現在の図を、指定した記録範囲全体について返す。保存した矢印の追加・削除や箱のマージを含む。保存前の下書きは含めない。
+
+両方のキーで、図ごとの箱の並び（`charts`）、箱の名前と元の本文範囲（`nodes[].sources`）、矢印（`edges`）を同じように取得できる。元の本文範囲は開始を含み、終了を含まない。本文や画像が必要な場合は、FullKey で通常の資料取得を使う。
+
+`version.observation` は元の資料版、`version.edit` は図の保存で進む版。照合が完了しているかは `matchingComplete` で分かる。観測された経路（`scenario_snapshot` の `graph`）、従来の手動場面（`sceneFlow`）、書き出し ZIP の形式は変わらない。
 
 ## 画像境界
 

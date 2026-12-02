@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using GameLauncherWithGit.Application.Models;
 using GameLauncherWithGit.Infrastructure.Abstractions;
+using GameLauncherWithGit.Infrastructure.Services;
 using Microsoft.AspNetCore.Http;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -49,6 +50,31 @@ public sealed class ScenarioMcpEndpoints(IHttpContextAccessor context, IScenario
     public Task<string> Snapshot(string gameId, ScenarioMcpSelection? selection = null,
         ScenarioMaterialWireVersion? expectedVersion = null, CancellationToken cancellationToken = default) =>
         Safe(async () => Serialize(await Read(gameId, selection, expectedVersion, cancellationToken)));
+
+    [McpServerTool(Name = "scenario_range_flow", ReadOnly = true, OpenWorld = false)]
+    [Description("Read the current range diagram shown by the app for one record-scope ID, including saved edits. Returns nodes, arrows and source spans, without text or images. For observed occurrence paths, use scenario_snapshot.")]
+    public Task<string> RangeFlow(string gameId, CancellationToken cancellationToken = default) => Safe(async () =>
+    {
+        _ = Level;
+        var (graph, matchingComplete) = await materials.GetScenarioRangeFlowAsync(ScenarioMcpInputs.Id(gameId), cancellationToken);
+        var version = graph.Version!;
+        return JsonSerializer.Serialize(new
+        {
+            version = new { observation = ScenarioMaterialWireAdapter.ToWire(version.Observation), version.Edit },
+            matchingComplete,
+            charts = graph.Charts.Select(chart => new { chart.Id, chart.NodeIds }),
+            nodes = graph.Nodes.Select(node => new
+            {
+                node.Id, node.Name, savedRangeId = node.SavedRangeId?.ToString(CultureInfo.InvariantCulture),
+                sources = node.ReadSources.Select(span => new
+                {
+                    start = ScenarioMaterialWireAdapter.ToWire(span.Start),
+                    end = ScenarioMaterialWireAdapter.ToWire(span.End)
+                })
+            }),
+            edges = graph.Edges.Select(edge => new { edge.FromId, edge.ToId })
+        }, Json);
+    });
 
     [McpServerTool(Name = "scenario_export_json", ReadOnly = true, OpenWorld = false)]
     [Description("Export selected material as JSON using the same IDs, versions and key permissions as scenario_snapshot. Does not write a file.")]
