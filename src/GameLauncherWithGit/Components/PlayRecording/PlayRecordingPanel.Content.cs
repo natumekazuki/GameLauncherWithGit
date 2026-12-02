@@ -239,9 +239,10 @@ public partial class PlayRecordingPanel
     private Task CloseGalleryAsync(DisplayTarget target)
     {
         if (ControlsDisabled || !IsWorkspaceCurrent(target)) return Task.CompletedTask;
+        if (!_compactLayout && _galleryItem is { } item) FocusAfterRender(FocusTarget.GalleryButton, item.Id);
         CloseTextEditor();
         CloseGallery();
-        return JumpToLatestAsync(target);
+        return _compactLayout ? JumpToLatestAsync(target) : Task.CompletedTask;
     }
 
     private Task HandleGalleryKeyAsync(DisplayTarget target, Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args)

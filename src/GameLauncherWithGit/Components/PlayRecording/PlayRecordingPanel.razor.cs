@@ -14,7 +14,7 @@ public partial class PlayRecordingPanel
     [Inject] private IJSRuntime Js { get; set; } = default!;
 
     private enum Pane { Text, Paths }
-    private enum FocusTarget { FinishImpact, FinishButton, Pause, Resume, Screenshot, RangeStatus, RangeStart, RangePicker, RangeDraft, RangeEditor, Ranges, Classification, Speaker, EditButton, PathRow, Gallery, Text }
+    private enum FocusTarget { FinishImpact, FinishButton, Pause, Resume, Screenshot, RangeStatus, RangeStart, RangePicker, RangeDraft, RangeEditor, Ranges, Classification, Speaker, EditButton, PathRow, Gallery, GalleryButton, Text }
     private CaptureSpeakerField? _editSpeakerField;
     private (FocusTarget Target, long ItemId)? _nextFocus;
     private ElementReference _finishImpact, _finishButton, _rangeStatus, _rangeDraftButton, _rangeEditorHeading,
@@ -106,12 +106,13 @@ public partial class PlayRecordingPanel
             FocusTarget.Classification when _pane == Pane.Text && _editItem?.Id == request.ItemId => _editClassification,
             FocusTarget.EditButton or FocusTarget.PathRow when rowVisible && !HasTextRange && _editItem?.Id != request.ItemId && row is not null => row.Open,
             FocusTarget.Gallery when _pane == Pane.Text && _galleryItem is not null => _galleryHeading,
-            FocusTarget.EditButton or FocusTarget.Text when textVisible => _textScroller,
+            FocusTarget.GalleryButton when rowVisible && row is not null => row.Open,
+            FocusTarget.EditButton or FocusTarget.GalleryButton or FocusTarget.Text when textVisible => _textScroller,
             _ => default
         };
         if (destination.Id is not null)
         {
-            try { await destination.FocusAsync(preventScroll: request.Target is FocusTarget.Screenshot or FocusTarget.PathRow or FocusTarget.FinishButton or FocusTarget.Pause or FocusTarget.Resume or FocusTarget.Text); }
+            try { await destination.FocusAsync(preventScroll: request.Target is FocusTarget.Screenshot or FocusTarget.PathRow or FocusTarget.FinishButton or FocusTarget.Pause or FocusTarget.Resume or FocusTarget.GalleryButton or FocusTarget.Text); }
             catch (JSDisconnectedException) { }
         }
     }
