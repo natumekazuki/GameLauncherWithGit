@@ -92,6 +92,7 @@ public sealed partial class SqliteGameLibraryStore
         await using var find = CaptureCommand(connection, transaction, "SELECT EXISTS(SELECT 1 FROM CaptureGames WHERE Id=$game)", ("$game", profileId));
         if ((long)(await find.ExecuteScalarAsync())! == 0) throw new ArgumentException("ゲームの履歴が見つかりません。");
         await using var command = CaptureCommand(connection, transaction, """
+            DELETE FROM ScenarioFlowDiagrams WHERE CaptureGameId=$game;
             DELETE FROM CaptureRanges WHERE CaptureGameId=$game;
             DELETE FROM CaptureItems WHERE SessionId IN (SELECT Id FROM CaptureSessions WHERE CaptureGameId=$game);
             DELETE FROM CaptureEvents WHERE SessionId IN (SELECT Id FROM CaptureSessions WHERE CaptureGameId=$game);
