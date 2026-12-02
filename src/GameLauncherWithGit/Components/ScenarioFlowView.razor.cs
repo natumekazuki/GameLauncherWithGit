@@ -34,9 +34,9 @@ public partial class ScenarioFlowView
     private string? _chartId;
     private string? _chartBeforePreview, _fromId, _editError;
     private ScenarioRangeFlowEdge? _edge;
-    private readonly HashSet<string> _mergeFrom = [], _mergeTo = [];
-    private bool _remove, _busy, _focusSave, _focusViewport;
-    private ElementReference _root, _save, _viewport;
+    private readonly Dictionary<string, string> _mergeFrom = [], _mergeTo = [];
+    private bool _remove, _busy, _focusEditAction, _focusViewport;
+    private ElementReference _root, _editAction, _viewport;
     private IJSObjectReference? _module;
     private DotNetObjectReference<ScenarioFlowView>? _receiver;
     private ScenarioRangeFlowNode? _reading;
@@ -56,6 +56,30 @@ public partial class ScenarioFlowView
     private int Zoom => ZoomLevels[_zoomIndex];
     private int Scaled(int size) => _fit ? size : (int)Math.Ceiling(size * Zoom / 100d);
 
+    private string EditLabel => _mode switch
+    {
+        EditMode.Source => "接続元",
+        EditMode.Target => "接続先",
+        EditMode.Connection => "接続",
+        EditMode.MergeFrom => "マージ元",
+        EditMode.MergeTo => "マージ先",
+        EditMode.MergePreview => "マージ結果",
+        _ => ""
+    };
+
+    private string? EditTarget
+    {
+        get
+        {
+            if (_edge is { } edge) return EdgeLabel(edge);
+            if (_fromId is { } from) return NodeLabel(from);
+            if (_mergeFrom.Count == 0) return null;
+
+            var sources = string.Join("、", _mergeFrom.Values);
+            return _mergeTo.Count == 0 ? sources : $"{sources} → {string.Join("、", _mergeTo.Values)}";
+        }
+    }
+
     private Task OpenNodeAsync(ScenarioRangeFlowNode node)
     {
         if (_busy) return Task.CompletedTask;
@@ -69,10 +93,10 @@ public partial class ScenarioFlowView
                 return StageConnectionAsync(_fromId!, node.Id);
             case EditMode.MergeFrom:
                 _mergeTo.Remove(node.Id);
-                if (!_mergeFrom.Add(node.Id)) _mergeFrom.Remove(node.Id);
+                if (!_mergeFrom.Remove(node.Id)) _mergeFrom.Add(node.Id, NodeLabel(node.Id));
                 return Task.CompletedTask;
             case EditMode.MergeTo:
-                if (!_mergeFrom.Contains(node.Id) && !_mergeTo.Add(node.Id)) _mergeTo.Remove(node.Id);
+                if (!_mergeFrom.ContainsKey(node.Id) && !_mergeTo.Remove(node.Id)) _mergeTo.Add(node.Id, NodeLabel(node.Id));
                 return Task.CompletedTask;
             case EditMode.Connection when _draft is not null:
             case EditMode.MergePreview:
@@ -97,10 +121,10 @@ public partial class ScenarioFlowView
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_focusSave)
+        if (_focusEditAction)
         {
-            _focusSave = false;
-            await _save.FocusAsync(preventScroll: true);
+            _focusEditAction = false;
+            await _editAction.FocusAsync(preventScroll: true);
         }
         else if (_focusViewport)
         {
@@ -127,11 +151,18 @@ public partial class ScenarioFlowView
         _focusViewport = true;
     }
 
+    private void ChooseMergeTargets()
+    {
+        _mode = EditMode.MergeTo;
+        _focusViewport = true;
+    }
+
     private void SelectEdge(ScenarioRangeFlowEdge edge)
     {
         ResetEdit();
         _edge = edge;
         _mode = EditMode.Connection;
+        _focusEditAction = true;
     }
 
     private void SelectEdgeWithKey(KeyboardEventArgs args, ScenarioRangeFlowEdge edge)
@@ -156,7 +187,7 @@ public partial class ScenarioFlowView
             _edge = new(from, to);
             _draft = ScenarioRangeFlowEdits.Connect(Current, from, to);
             _mode = EditMode.Connection;
-            _focusSave = true;
+            _focusEditAction = true;
         }
         return Task.CompletedTask;
     }
@@ -165,7 +196,7 @@ public partial class ScenarioFlowView
     {
         _remove = true;
         _draft = Current with { Edges = Current.Edges.Where(edge => edge != _edge).ToArray() };
-        _focusSave = true;
+        _focusEditAction = true;
     }
 
     private async Task PreviewAsync()
@@ -175,13 +206,13 @@ public partial class ScenarioFlowView
         try
         {
             var current = Current;
-            var result = await PreviewMerge(current, new(_mergeFrom.ToArray(), _mergeTo.ToArray()));
+            var result = await PreviewMerge(current, new(_mergeFrom.Keys.ToArray(), _mergeTo.Keys.ToArray()));
             if (!ReferenceEquals(current, Current)) return;
             _chartBeforePreview = _chartId;
             _chartId = result.Charts.First(chart => chart.NodeIds.Any(id => !current.Nodes.Any(n => n.Id == id))).Id;
             _draft = result;
             _mode = EditMode.MergePreview;
-            _focusSave = true;
+            _focusEditAction = true;
             Layout();
         }
         catch (Exception ex) { _editError = ex.Message; }
@@ -241,14 +272,15 @@ public partial class ScenarioFlowView
     }
 
     private string? NodeSelection(string id) =>
-        _mergeFrom.Contains(id) || _fromId == id || _edge?.FromId == id ? "flow-node-from" :
-        _mergeTo.Contains(id) || _edge?.ToId == id ? "flow-node-to" : null;
+        _mergeFrom.ContainsKey(id) || _fromId == id || _edge?.FromId == id ? "flow-node-from" :
+        _mergeTo.ContainsKey(id) || _edge?.ToId == id ? "flow-node-to" : null;
 
-    private string EdgeLabel(ScenarioRangeFlowEdge edge)
+    private string EdgeLabel(ScenarioRangeFlowEdge edge) => $"{NodeLabel(edge.FromId)} → {NodeLabel(edge.ToId)}";
+
+    private string NodeLabel(string id)
     {
-        var from = Current.Nodes.First(node => node.Id == edge.FromId);
-        var to = Current.Nodes.First(node => node.Id == edge.ToId);
-        return $"{_numbers.GetValueOrDefault(from.Id)} {from.Name} → {_numbers.GetValueOrDefault(to.Id)} {to.Name}".Trim();
+        var name = Current.Nodes.First(node => node.Id == id).Name;
+        return _numbers.TryGetValue(id, out var number) ? $"{number} {name}" : name;
     }
 
     public async ValueTask DisposeAsync()

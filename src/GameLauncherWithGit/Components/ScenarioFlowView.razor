@@ -11,80 +11,87 @@
     }
     else
     {
-        <div class="flow-toolbar">
-            @if (Diagram.Charts.Count > 1)
-            {
-                <select aria-label="フローチャート" class="scenario-focus" @bind="_chartId" @bind:after="ChangeChart">
-                    @for (var i = 0; i < Diagram.Charts.Count; i++)
-                    {
-                        var chart = Diagram.Charts[i];
-                        <option value="@chart.Id">フロー @(i + 1)</option>
-                    }
-                </select>
-            }
-            <div class="flow-zoom" role="group" aria-label="フローの倍率">
-                <button type="button" class="scenario-action" @onclick="Fit" aria-pressed="@(_fit ? "true" : "false")">全体表示</button>
-                <button type="button" class="scenario-action flow-zoom-step" @onclick="ZoomOut" disabled="@(_fit || _zoomIndex == 0)" aria-label="縮小">−</button>
-                <output aria-live="polite">@(_fit ? "全体" : _overview ? "自動" : $"{Zoom}%")</output>
-                <button type="button" class="scenario-action flow-zoom-step" @onclick="ZoomIn" disabled="@(!_fit && _zoomIndex == ZoomLevels.Length - 1)" aria-label="拡大"><CaptureIcon Name="Plus" /></button>
-            </div>
-            <div class="flow-actions" role="group" aria-label="フローの編集">
-                @switch (_mode)
-                {
-                    case EditMode.None:
-                        <button type="button" class="scenario-action" @onclick="StartConnection">接続</button>
-                        <button type="button" class="scenario-action" @onclick="StartMerge">マージ</button>
-                        break;
-                    case EditMode.Source:
-                    case EditMode.Target:
-                        <span>@(_mode == EditMode.Source ? "接続元" : "接続先")</span>
-                        <button type="button" class="scenario-action" @onclick="CancelEdit">取消</button>
-                        break;
-                    case EditMode.Connection:
-                        @if (_edge is { } editing)
-                        {
-                            <span class="flow-edge-label">@EdgeLabel(editing)</span>
-                        }
-                        @if (_draft is null)
-                        {
-                            <button type="button" class="scenario-action" @onclick="RemoveEdge">矢印を削除</button>
-                        }
-                        else
-                        {
-                            <button type="button" class="scenario-action flow-save" @ref="_save" @onclick="SaveAsync" disabled="@_busy">保存</button>
-                        }
-                        <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
-                        break;
-                    case EditMode.MergeFrom:
-                        <span>マージ元</span>
-                        <button type="button" class="scenario-action" disabled="@(_mergeFrom.Count == 0)"
-                                @onclick="() => _mode = EditMode.MergeTo">マージ先へ</button>
-                        <button type="button" class="scenario-action" @onclick="CancelEdit">取消</button>
-                        break;
-                    case EditMode.MergeTo:
-                        <span>マージ先</span>
-                        <button type="button" class="scenario-action" disabled="@(_mergeTo.Count == 0 || _busy)" @onclick="PreviewAsync">プレビュー</button>
-                        <button type="button" class="scenario-action" @onclick="ChooseAgain" disabled="@_busy">選び直す</button>
-                        <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
-                        break;
-                    case EditMode.MergePreview:
-                        <span>マージ結果</span>
-                        <button type="button" class="scenario-action flow-save" @ref="_save" @onclick="SaveAsync" disabled="@_busy">保存</button>
-                        <button type="button" class="scenario-action" @onclick="ChooseAgain" disabled="@_busy">選び直す</button>
-                        <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
-                        break;
-                }
-                @if (_editError is { } error)
-                {
-                    <CaptureFailureDetails Label="フローの編集失敗" Detail="@error" Web="@(ModulePath.StartsWith("/assets/", StringComparison.Ordinal))" />
-                }
-            </div>
-            @if (!MatchingComplete)
-            {
-                <span class="flow-matching" role="status">照合途中</span>
-            }
-        </div>
         <div class="flow-workarea">
+            <div class="flow-frame-bar">
+                <div class="flow-edit @(_mode != EditMode.None ? "flow-edit-active" : null)" role="group" aria-label="フローの編集">
+                    @if (_mode == EditMode.None)
+                    {
+                        <button type="button" class="scenario-action flow-entry" @onclick="StartConnection"><CaptureIcon Name="Link" />接続</button>
+                        <button type="button" class="scenario-action flow-entry" @onclick="StartMerge"><CaptureIcon Name="Join" />マージ</button>
+                    }
+                    else
+                    {
+                        var target = EditTarget;
+                        <div class="flow-edit-summary">
+                            <div class="flow-edit-context" role="status">
+                                <strong>@EditLabel</strong>
+                                @if (target is not null)
+                                {
+                                    <span title="@target">@target</span>
+                                }
+                            </div>
+                            @if (_editError is { } error)
+                            {
+                                <div class="flow-edit-error">
+                                    <CaptureFailureDetails Label="フローの編集失敗" Detail="@error" Web="@(ModulePath.StartsWith("/assets/", StringComparison.Ordinal))" />
+                                </div>
+                            }
+                        </div>
+                        <div class="flow-edit-actions">
+                            @switch (_mode)
+                            {
+                                case EditMode.Connection when _draft is null:
+                                    <button type="button" class="scenario-action" @ref="_editAction" @onclick="RemoveEdge">矢印を削除</button>
+                                    break;
+                                case EditMode.Connection:
+                                case EditMode.MergePreview:
+                                    <button type="button" class="scenario-action scenario-action--primary" @ref="_editAction" @onclick="SaveAsync" disabled="@_busy">保存</button>
+                                    break;
+                                case EditMode.MergeFrom:
+                                    <button type="button" class="scenario-action" disabled="@(_mergeFrom.Count == 0)"
+                                            @onclick="ChooseMergeTargets">マージ先へ</button>
+                                    break;
+                                case EditMode.MergeTo:
+                                    <button type="button" class="scenario-action" disabled="@(_mergeTo.Count == 0 || _busy)" @onclick="PreviewAsync">プレビュー</button>
+                                    break;
+                            }
+                            @if (_mode is EditMode.MergeTo or EditMode.MergePreview)
+                            {
+                                <button type="button" class="scenario-action" @onclick="ChooseAgain" disabled="@_busy">選び直す</button>
+                            }
+                            <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
+                        </div>
+                    }
+                </div>
+                <div class="flow-view-controls">
+                    @if (Diagram.Charts.Count > 1)
+                    {
+                        <select aria-label="フローチャート" class="scenario-focus" @bind="_chartId" @bind:after="ChangeChart">
+                            @for (var i = 0; i < Diagram.Charts.Count; i++)
+                            {
+                                var chart = Diagram.Charts[i];
+                                <option value="@chart.Id">フロー @(i + 1)</option>
+                            }
+                        </select>
+                    }
+                    @if (!MatchingComplete)
+                    {
+                        <span class="flow-matching" role="status">照合途中</span>
+                    }
+                    <div class="flow-zoom" role="group" aria-label="フローの倍率">
+                        <button type="button" class="scenario-action flow-fit" @onclick="Fit" aria-pressed="@(_fit ? "true" : "false")"
+                                aria-label="全体表示" title="全体表示">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" />
+                            </svg>
+                        </button>
+                        <button type="button" class="scenario-action" @onclick="ZoomOut" disabled="@(_fit || _zoomIndex == 0)" aria-label="縮小">−</button>
+                        <output aria-live="polite">@(_fit ? "全体" : _overview ? "自動" : $"{Zoom}%")</output>
+                        <button type="button" class="scenario-action" @onclick="ZoomIn" disabled="@(!_fit && _zoomIndex == ZoomLevels.Length - 1)" aria-label="拡大"><CaptureIcon Name="Plus" /></button>
+                    </div>
+                </div>
+            </div>
             <div @key="_viewportRevision" class="flow-viewport @(_fit ? "flow-viewport-fit" : _overview ? "flow-viewport-overview" : "") scenario-focus"
                  tabindex="0" role="region" aria-label="物語の経路" @ref="_viewport">
                 <svg class="flow-surface" width="@Scaled(_canvasWidth)" height="@Scaled(_canvasHeight)" viewBox="@($"0 0 {_canvasWidth} {_canvasHeight}")" preserveAspectRatio="xMidYMin meet">
