@@ -632,6 +632,44 @@ public sealed class ScenarioMcpTests
         Assert.Equal(all.GetProperty("selectionVersion").GetRawText(), changed.GetProperty("selectionVersion").GetRawText());
     }
 
+    [Fact]
+    public async Task RangeFlowReturnsSavedArrowsWithoutReplacingTheObservedGraph()
+    {
+        await using var fixture = await Fixture.Create();
+        await using var structure = await fixture.Client(fixture.Keys.StructureKey);
+        await using var full = await fixture.Client(fixture.Keys.FullKey);
+        var args = new Dictionary<string, object?> { ["gameId"] = fixture.Game.ToString(CultureInfo.InvariantCulture) };
+        var snapshot = await Read(structure, "scenario_snapshot", args);
+        var before = await Read(structure, "scenario_range_flow", args);
+        var observed = await fixture.Store.ReadScenarioFlowDiagramAsync(await fixture.Store.GetScenarioMaterialAsync(fixture.Game, new()));
+        var original = Assert.Single(observed.Edges);
+        var firstEdge = Assert.Single(before.GetProperty("edges").EnumerateArray());
+        Assert.Equal(original.FromId, firstEdge.GetProperty("fromId").GetString());
+        Assert.Equal(original.ToId, firstEdge.GetProperty("toId").GetString());
+
+        await fixture.Store.SaveScenarioFlowDiagramAsync(fixture.Game, observed with
+        {
+            Edges = [new(original.ToId, original.FromId)]
+        });
+        var edited = await Read(structure, "scenario_range_flow", args);
+        var arrow = Assert.Single(edited.GetProperty("edges").EnumerateArray());
+        Assert.Equal(original.ToId, arrow.GetProperty("fromId").GetString());
+        Assert.Equal(original.FromId, arrow.GetProperty("toId").GetString());
+        var version = edited.GetProperty("version");
+        Assert.Equal(1, version.GetProperty("edit").GetInt64());
+        Assert.Equal(snapshot.GetProperty("version").GetRawText(), version.GetProperty("observation").GetRawText());
+        var range = edited.GetProperty("nodes").EnumerateArray().Single(x => x.GetProperty("name").GetString() == "Selected");
+        Assert.Equal("9007199254740993", range.GetProperty("savedRangeId").GetString());
+        var span = Assert.Single(range.GetProperty("sources").EnumerateArray());
+        Assert.Equal("9007199254740993", span.GetProperty("start").GetProperty("sessionId").GetString());
+        Assert.Equal(13, span.GetProperty("end").GetProperty("offsetUtf16").GetInt32());
+        AssertStructure(edited);
+        Assert.Equal(edited.GetRawText(), (await Read(full, "scenario_range_flow", args)).GetRawText());
+
+        var after = await Read(structure, "scenario_snapshot", args);
+        Assert.Equal(snapshot.GetProperty("graph").GetRawText(), after.GetProperty("graph").GetRawText());
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         public readonly string DirectoryPath = Path.Combine(Environment.GetEnvironmentVariable("SCENARIO_TEST_ROOT") ?? Path.GetTempPath(), "mcp-" + Guid.NewGuid().ToString("N"));

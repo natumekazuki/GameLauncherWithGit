@@ -30,6 +30,13 @@ public sealed partial class SqliteGameLibraryStore : IScenarioFlowDiagramStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public async Task<(ScenarioRangeFlowGraph Graph, bool MatchingComplete)> GetScenarioRangeFlowAsync(long captureGameId,
+        CancellationToken cancellationToken = default)
+    {
+        var observation = await GetScenarioMaterialAsync(captureGameId, new(), cancellationToken);
+        return (await ReadScenarioFlowDiagramAsync(observation), observation.MatchingComplete);
+    }
+
     public async Task<ScenarioRangeFlowGraph> ReadScenarioFlowDiagramAsync(ScenarioMaterialSnapshot observation)
     {
         await EnsureInitializedAsync(default);
