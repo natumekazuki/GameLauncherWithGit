@@ -94,7 +94,10 @@ public static class ScenarioRangeFlowProjector
             {
                 var prefix = SavedNodeId(visit.RangeId);
                 var id = partitioned ? $"{prefix}/{PositionId(visit.Start)}" : prefix;
-                visit.Node = new(id, ranges[visit.RangeId].Name, visit.RangeId, visit.Start, visit.End);
+                visit.Node = new(id, ranges[visit.RangeId].Name, visit.RangeId, visit.Start, visit.End)
+                {
+                    Sources = partitioned ? [new(visit.Start, visit.End)] : []
+                };
                 ChartNodes(visit.Trace.ChartId).Add(visit.Node);
                 // An overlapping slice can belong to multiple selectable saved nodes, but not to a directed edge.
                 for (var i = visit.First; i <= visit.Last; i++)
@@ -112,15 +115,23 @@ public static class ScenarioRangeFlowProjector
             ChartNodes(UnobservedSavedChartId).Add(new(SavedNodeId(id), range.Name, id, range.Start, range.End));
 
         AddCompleteRevisits(traces, allVisits, ranges);
-        var edges = new HashSet<ScenarioRangeFlowEdge>();
+        var edges = new Dictionary<ScenarioRangeFlowEdge, CapturePosition>();
         foreach (var trace in traces) ConnectTrace(trace, ChartNodes(trace.ChartId), edges);
         var chartNodes = graph.Charts.Select(chart => chart.Id).Append(UnobservedSavedChartId)
             .Where(id => nodesByChart.TryGetValue(id, out var nodes) && nodes.Count > 0)
             .Select(id => (Id: id, Nodes: nodesByChart[id].OrderBy(x => x.Start).ThenBy(x => x.End)
                 .ThenBy(x => x.Id, StringComparer.Ordinal).ToArray())).ToArray();
         var charts = chartNodes.Select(chart => new ScenarioRangeFlowChart(chart.Id, chart.Nodes.Select(x => x.Id).ToArray())).ToArray();
-        return new(charts, chartNodes.SelectMany(x => x.Nodes).ToArray(),
-            edges.OrderBy(x => x.FromId, StringComparer.Ordinal).ThenBy(x => x.ToId, StringComparer.Ordinal).ToArray());
+        var repeatedSources = traces.SelectMany(trace => trace.Repeats).ToLookup(replay => replay.Node.Id);
+        var nodes = chartNodes.SelectMany(x => x.Nodes).Select(node =>
+        {
+            var repeats = repeatedSources[node.Id].Select(replay => new ScenarioRangeFlowSource(replay.Start, replay.End)).ToArray();
+            if (repeats.Length == 0) return node;
+            return node with { Sources = repeats.Prepend(new(node.Start, node.End)).Distinct().OrderBy(x => x.Start).ToArray() };
+        }).ToArray();
+        return new(charts, nodes,
+            edges.OrderBy(edge => edge.Value).ThenBy(edge => edge.Key.ToId, StringComparer.Ordinal)
+                .Select(edge => edge.Key).ToArray());
     }
 
     /// <summary>Forms physical chains only from unambiguous occurrence-to-occurrence traversals.</summary>
@@ -304,7 +315,7 @@ public static class ScenarioRangeFlowProjector
     }
 
     /// <summary>Coalesces consecutive unset pieces. Ambiguous overlaps and trace boundaries cannot invent a transition.</summary>
-    private static void ConnectTrace(Trace trace, List<ScenarioRangeFlowNode> nodes, HashSet<ScenarioRangeFlowEdge> edges)
+    private static void ConnectTrace(Trace trace, List<ScenarioRangeFlowNode> nodes, Dictionary<ScenarioRangeFlowEdge, CapturePosition> edges)
     {
         ScenarioRangeFlowNode? previous = null;
         CapturePosition? previousVisit = null;
@@ -314,7 +325,12 @@ public static class ScenarioRangeFlowProjector
         {
             // A repeated complete visit can loop to the same node; multiple slices of one visit cannot.
             if (previous is not null && (previous.Id != current.Id || previousVisit != visit))
-                edges.Add(new(previous.Id, current.Id));
+            {
+                var edge = new ScenarioRangeFlowEdge(previous.Id, current.Id);
+                var position = visit ?? current.Start;
+                if (!edges.TryGetValue(edge, out var first) || position.CompareTo(first) < 0)
+                    edges[edge] = position;
+            }
             previous = current;
             previousVisit = visit;
         }

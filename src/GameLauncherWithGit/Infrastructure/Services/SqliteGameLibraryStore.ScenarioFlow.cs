@@ -1,10 +1,11 @@
 using GameLauncherWithGit.Application.Models;
 using GameLauncherWithGit.Application.Services;
 using Microsoft.Data.Sqlite;
+using System.Text.Json;
 
 namespace GameLauncherWithGit.Infrastructure.Services;
 
-public sealed partial class SqliteGameLibraryStore
+public sealed partial class SqliteGameLibraryStore : IScenarioFlowDiagramStore
 {
     private static async Task EnsureScenarioFlowSchemaAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
@@ -22,8 +23,50 @@ public sealed partial class SqliteGameLibraryStore
                 EndSessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id) ON DELETE CASCADE,
                 EndSequence INTEGER NOT NULL, EndOffset INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS IX_ScenarioFlowRegions_Game ON ScenarioFlowRegions(CaptureGameId);
+            CREATE TABLE IF NOT EXISTS ScenarioFlowDiagrams (
+                CaptureGameId INTEGER PRIMARY KEY REFERENCES CaptureGames(Id) ON DELETE CASCADE,
+                DiagramJson TEXT NOT NULL);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<ScenarioRangeFlowGraph> ReadScenarioFlowDiagramAsync(ScenarioMaterialSnapshot observation)
+    {
+        await EnsureInitializedAsync(default);
+        await using var connection = await OpenConnectionAsync(default);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        var saved = await ReadSavedDiagramAsync(connection, transaction, observation.Version.CaptureGameId);
+        if (saved?.Version?.Observation == observation.Version) return saved;
+        var observed = ScenarioRangeFlowProjector.Build(observation);
+        var diagram = saved is null ? observed : ScenarioRangeFlowEdits.Refresh(saved, observed, observation.Version);
+        return diagram with { Version = new(observation.Version, saved?.Version?.Edit ?? 0) };
+    }
+
+    public async Task<ScenarioRangeFlowGraph> SaveScenarioFlowDiagramAsync(long recordId, ScenarioRangeFlowGraph diagram)
+    {
+        await EnsureInitializedAsync(default);
+        await using var connection = await OpenConnectionAsync(default);
+        await using var transaction = connection.BeginTransaction();
+        var saved = await ReadSavedDiagramAsync(connection, transaction, recordId);
+        var version = await ReadScenarioMaterialVersionAsync(connection, transaction, recordId);
+        if (diagram.Version is not { } expected || expected.Observation != version || expected.Edit != (saved?.Version?.Edit ?? 0))
+            throw new InvalidOperationException("フローが更新されました。読み込み直してから保存してください。");
+        var next = diagram with { Version = expected with { Edit = expected.Edit + 1 } };
+        await using var save = CaptureCommand(connection, transaction, """
+            INSERT INTO ScenarioFlowDiagrams(CaptureGameId,DiagramJson) VALUES($game,$json)
+            ON CONFLICT(CaptureGameId) DO UPDATE SET DiagramJson=excluded.DiagramJson
+            """, ("$game", recordId), ("$json", JsonSerializer.Serialize(next, JsonOptions)));
+        await save.ExecuteNonQueryAsync();
+        await transaction.CommitAsync();
+        return next;
+    }
+
+    private static async Task<ScenarioRangeFlowGraph?> ReadSavedDiagramAsync(SqliteConnection connection,
+        SqliteTransaction transaction, long recordId)
+    {
+        await using var query = CaptureCommand(connection, transaction,
+            "SELECT DiagramJson FROM ScenarioFlowDiagrams WHERE CaptureGameId=$game", ("$game", recordId));
+        return await query.ExecuteScalarAsync() is string json ? JsonSerializer.Deserialize<ScenarioRangeFlowGraph>(json, JsonOptions) : null;
     }
 
     private static async Task InsertScenarioFlowCutAsync(SqliteConnection connection, SqliteTransaction transaction,
