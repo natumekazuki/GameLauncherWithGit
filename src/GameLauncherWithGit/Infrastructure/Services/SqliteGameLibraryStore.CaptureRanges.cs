@@ -84,11 +84,26 @@ public sealed partial class SqliteGameLibraryStore
         var normalizedTags = NormalizeCaptureTags(tags);
         name = name.Trim();
         if (name.Length == 0 || name.IndexOfAny(['\r', '\n']) >= 0) throw new ArgumentException("区間名を1行で入力してください。");
-        if (start.CompareTo(end) >= 0) throw new ArgumentException("開始より後の終了位置を選んでください。");
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
         // 書き込みロックを先に取り、重複確認と登録の間に別の登録を挟ませない。
         await using var transaction = connection.BeginTransaction(deferred: false);
+        await ValidateCaptureRangeAsync(connection, transaction, profileId, start, end);
+        await using var save = CaptureCommand(connection, transaction, """
+            INSERT INTO CaptureRanges(CaptureGameId,Name,StartSessionId,StartSequence,StartOffset,EndSessionId,EndSequence,EndOffset)
+            VALUES($game,$name,$ss,$sq,$so,$es,$eq,$eo) RETURNING Id
+            """, ("$game", profileId), ("$name", name), ("$ss", start.SessionId), ("$sq", start.Sequence), ("$so", start.Offset),
+            ("$es", end.SessionId), ("$eq", end.Sequence), ("$eo", end.Offset));
+        var id = (long)(await save.ExecuteScalarAsync())!;
+        await WriteCaptureTagsAsync(connection, transaction, profileId, id, normalizedTags);
+        await transaction.CommitAsync();
+        return id;
+    }
+
+    private static async Task ValidateCaptureRangeAsync(SqliteConnection connection, SqliteTransaction transaction, long profileId,
+        CapturePosition start, CapturePosition end, long? rangeId = null)
+    {
+        if (start.CompareTo(end) >= 0) throw new ArgumentException("開始より後の終了位置を選んでください。");
         foreach (var position in new[] { start, end })
         {
             if (await CaptureOwnerAsync(connection, transaction, position.SessionId) != profileId)
@@ -112,22 +127,14 @@ public sealed partial class SqliteGameLibraryStore
         if ((long)(await exists.ExecuteScalarAsync())! == 0) throw new ArgumentException("本文を含む区間を選んでください。");
         await using var conflict = CaptureCommand(connection, transaction, """
             SELECT Name FROM CaptureRanges WHERE CaptureGameId=$game
+            AND ($exclude IS NULL OR Id<>$exclude)
             AND (StartSessionId,StartSequence,StartOffset)<($es,$eq,$eo)
             AND (EndSessionId,EndSequence,EndOffset)>($ss,$sq,$so)
             ORDER BY Id LIMIT 1
-            """, ("$game", profileId), ("$ss", start.SessionId), ("$sq", start.Sequence), ("$so", start.Offset),
+            """, ("$game", profileId), ("$exclude", rangeId), ("$ss", start.SessionId), ("$sq", start.Sequence), ("$so", start.Offset),
             ("$es", end.SessionId), ("$eq", end.Sequence), ("$eo", end.Offset));
         if (await conflict.ExecuteScalarAsync() is string existing)
             throw new CaptureRangeConflictException($"登録済みの区間「{existing}」と重なるため保存できません。");
-        await using var save = CaptureCommand(connection, transaction, """
-            INSERT INTO CaptureRanges(CaptureGameId,Name,StartSessionId,StartSequence,StartOffset,EndSessionId,EndSequence,EndOffset)
-            VALUES($game,$name,$ss,$sq,$so,$es,$eq,$eo) RETURNING Id
-            """, ("$game", profileId), ("$name", name), ("$ss", start.SessionId), ("$sq", start.Sequence), ("$so", start.Offset),
-            ("$es", end.SessionId), ("$eq", end.Sequence), ("$eo", end.Offset));
-        var id = (long)(await save.ExecuteScalarAsync())!;
-        await WriteCaptureTagsAsync(connection, transaction, profileId, id, normalizedTags);
-        await transaction.CommitAsync();
-        return id;
     }
 
     public async Task<IReadOnlyList<string>> GetGameCaptureSpeakersAsync(long profileId)

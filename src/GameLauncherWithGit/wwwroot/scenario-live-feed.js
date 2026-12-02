@@ -41,3 +41,63 @@ export function restoreRangeReadingAnchor(element, anchor) {
         ? element.scrollTop + row.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientTop - anchor.offset
         : anchor.scrollTop;
 }
+
+const rangeEdgeListeners = new WeakMap();
+
+export function watchRangeEdges(element, receiver) {
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    rangeEdgeListeners.set(element, listeners);
+    let gesture;
+    let suppressClick = false;
+
+    function end() {
+        gesture?.row?.removeAttribute("data-range-drop");
+        gesture = undefined;
+    }
+
+    element.addEventListener("pointerdown", event => {
+        suppressClick = false;
+        const handle = event.target.closest("[data-scenario-range-edge]:not(:disabled)");
+        if (!handle || event.button !== 0) return;
+        gesture = { handle, pointer: event.pointerId, y: event.clientY };
+        handle.setPointerCapture(event.pointerId);
+    }, options);
+    element.addEventListener("pointermove", event => {
+        if (gesture?.pointer !== event.pointerId) return;
+        if (!suppressClick && Math.abs(event.clientY - gesture.y) < 5) return;
+        suppressClick = true;
+        const row = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-scenario-range-row]");
+        gesture.row?.removeAttribute("data-range-drop");
+        gesture.row = row && element.contains(row) ? row : undefined;
+        gesture.row?.setAttribute("data-range-drop", "");
+    }, options);
+    element.addEventListener("pointerup", event => {
+        if (gesture?.pointer !== event.pointerId) return;
+        const { handle, row } = gesture;
+        if (suppressClick && row && element.contains(row))
+            receiver.invokeMethodAsync("DropRangeEdge", handle.dataset.scenarioRangeId,
+                row.dataset.scenarioRangeRow, handle.dataset.scenarioRangeEdge === "start");
+        end();
+    }, options);
+    element.addEventListener("pointercancel", end, options);
+    element.addEventListener("lostpointercapture", end, options);
+    element.addEventListener("click", event => {
+        if (!suppressClick || event.detail === 0) return;
+        suppressClick = false;
+        event.preventDefault();
+        event.stopPropagation();
+    }, { ...options, capture: true });
+}
+
+export function unwatchRangeEdges(element) {
+    rangeEdgeListeners.get(element)?.abort();
+    rangeEdgeListeners.delete(element);
+}
+
+export function focusRangeControl(element, rangeId, edge) {
+    const control = edge
+        ? element.querySelector(`[data-scenario-range-id="${rangeId}"][data-scenario-range-edge="${edge}"]`)
+        : element.querySelector(`[data-scenario-range-edit="${rangeId}"]`);
+    (control ?? element).focus({ preventScroll: !edge });
+}

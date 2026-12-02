@@ -77,7 +77,6 @@ public partial class PlayRecordingPanel
         }
         await ReadAsync(target, "labels", gameId => Operations.GetLabelsAsync(gameId, target.Recording), labels =>
         {
-            _detailRangeEdit = null;
             _labels = labels.ToArray();
             BeginTextEdit(item, speaker);
         }, () => _actionError = new("分類の取得失敗", "分類を読み込めませんでした。本文を更新してください。"));
@@ -130,7 +129,6 @@ public partial class PlayRecordingPanel
     private Task CopyDetailAsync(DisplayTarget target, CaptureOccurrenceKey key) => ReadForDisplayedTargetAsync(target, async () =>
     {
         if (!IsDetailCurrent(target, key) || _galleryItem is not { } item) return;
-        _detailSuccess = null;
         _detailCopySucceeded = false;
         try { await Js.InvokeVoidAsync("playRecordingText.copy", item.Text); }
         catch (JSException)

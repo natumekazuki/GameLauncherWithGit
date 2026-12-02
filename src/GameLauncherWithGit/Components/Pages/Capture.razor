@@ -306,23 +306,33 @@
                     </div>
                 }
                 else if (_items.Count == 0) { <p class="capture-empty">@EmptyMessage</p> }
-                @foreach (var item in _items)
-                {
+                <CaptureRangeFeed @key="displayedScope?.ViewKey" Items="_items" Ranges="_ranges" RangeName="RangeName"
+                    AvailableTags="AvailableRangeTags" SuggestedTags="_gameSpeakers" Disabled="_busy" CanEdit="@(!_pickingRange)"
+                    ReadRange="id => AtScopeAsync(displayedScope, () => ChangeRangeAsync(new() { Value = id.ToString() }))"
+                    Save="edit => SaveFrameRangeAsync(displayedScope, displayedProfile, edit)"
+                    Delete="range => DeleteFrameRangeAsync(displayedScope, displayedProfile, range)">
+                <RowContent Context="row">
+                    @{ var item = row.Source;
                     var detailsSelected = _detailItem?.Id == item.Id;
                     var selected = _selected.ContainsKey(item.Id);
-                    var showCheckbox = CanEdit && (_selectingText || selected);
-                    <article class="capture-item @(IsRangeEdge(item) || detailsSelected || selected ? "capture-range-edge" : "") @(showCheckbox ? "capture-item-selectable" : null)" @key="item.Id">
+                    var showCheckbox = row.FirstSlice && CanEdit && (_selectingText || selected);
+                    }
+                    <article class="capture-item @(IsRangeEdge(row.Text) || detailsSelected || selected ? "capture-range-edge" : "") @(showCheckbox ? "capture-item-selectable" : null)">
                         @if (_pickingRange)
                         {
                             <div class="capture-row-reading">
                                 <CaptureRowSpeaker Item="item" />
-                                <p>@item.Text</p>
-                                <CaptureRowRanges Ranges="RangesForRow(item)" />
-                                <CaptureImageCount Count="@ScreenshotCount(item)" Failed="@(_screenshotCountsError is not null)" />
+                                <p>@row.Text.Text</p>
+                                @if (row.FirstSlice) { <CaptureImageCount Count="@ScreenshotCount(item)" Failed="@(_screenshotCountsError is not null)" /> }
                             </div>
                             <div class="capture-row-edge">
-                                <button class="secondary-button capture-icon-button" title="ここから" aria-label="ここから" aria-pressed="@(item.StartPosition == _rangeFirst?.StartPosition ? "true" : "false")" @onclick="() => AtScope(displayedScope, () => PickRangeStart(item))" disabled="@_busy"><CaptureIcon Name="Start" /></button>
-                                <button class="secondary-button capture-icon-button" title="ここまで" aria-label="ここまで" aria-pressed="@(item.EndPosition == _rangeLast?.EndPosition ? "true" : "false")" @onclick="() => AtScope(displayedScope, () => PickRangeEnd(item))" disabled="@_busy"><CaptureIcon Name="End" /></button>
+                                <button class="secondary-button capture-icon-button" title="ここから" aria-label="ここから" aria-pressed="@(row.Text.StartPosition == _rangeFirst?.StartPosition ? "true" : "false")" @onclick="() => AtScope(displayedScope, () => PickRangeStart(row.Text))" disabled="@_busy"><CaptureIcon Name="Start" /></button>
+                                <button class="secondary-button capture-icon-button" title="ここまで" aria-label="ここまで" aria-pressed="@(row.Text.EndPosition == _rangeLast?.EndPosition ? "true" : "false")" @onclick="() => AtScope(displayedScope, () => PickRangeEnd(row.Text))" disabled="@_busy"><CaptureIcon Name="End" /></button>
+                                @if (ViewingLiveRecord && (_snapshot.Recording || _snapshot.Paused))
+                                {
+                                    <button class="secondary-button capture-icon-button" title="この本文から区間を開始" aria-label="この本文から区間を開始"
+                                        @onclick="() => AtScopeAsync(displayedScope, () => StartLiveRangeFromRowAsync(displayedLive, row.Text))" disabled="@_busy"><CaptureIcon Name="Live" /></button>
+                                }
                             </div>
                         }
                         else
@@ -334,17 +344,17 @@
                                            @onchange="e => AtScope(displayedScope, () => SetSelectedItem(item, e.Value is true))" disabled="@_busy" />
                                 </label>
                             }
-                            <button id="@RowDetailId(item)" type="button" class="capture-row-reading capture-row-select scenario-focus"
+                            <button id="@RowDetailId(row.Text)" type="button" class="capture-row-reading capture-row-select scenario-focus"
                                 data-capture-row="@item.Id" aria-haspopup="menu"
-                                aria-pressed="@(detailsSelected ? "true" : "false")" @onclick="() => AtScopeAsync(displayedScope, () => OpenRowDetailAsync(item))" disabled="@_busy">
+                                aria-pressed="@(detailsSelected ? "true" : "false")" @onclick="() => AtScopeAsync(displayedScope, () => OpenRowDetailAsync(row.Text))" disabled="@_busy">
                                 <CaptureRowSpeaker Item="item" />
-                                <span>@item.Text</span>
-                                <CaptureRowRanges Ranges="RangesForRow(item)" />
-                                <CaptureImageCount Count="@ScreenshotCount(item)" Failed="@(_screenshotCountsError is not null)" />
+                                <span>@row.Text.Text</span>
+                                @if (row.FirstSlice) { <CaptureImageCount Count="@ScreenshotCount(item)" Failed="@(_screenshotCountsError is not null)" /> }
                             </button>
                         }
                     </article>
-                }
+                </RowContent>
+                </CaptureRangeFeed>
             </div>
             <div class="capture-row-menu" @ref="_rowMenu" popover="manual" role="menu" aria-label="本文行の操作">
                 <button type="button" class="scenario-action capture-danger" role="menuitem" data-capture-row-delete>削除</button>
@@ -369,7 +379,7 @@
                         @if (_correctionOpen && _edit is { } editedItem)
                         {
                             <div class="capture-inline-edit capture-occurrence-correction" role="group" aria-label="話者・分類の編集">
-                                @if (_errorLabel != DetailLiveRangeFailureLabel) { @DialogFailure("訂正失敗") }
+                                @DialogFailure("訂正失敗")
                                 <label>分類<select class="scenario-focus" @ref="_correctionClassification" @bind="_editLabel" disabled="@_busy">
                                     <option value="0">未判定</option>
                                     @foreach (var label in ClassificationChoices(editedItem.LabelId ?? 0))
@@ -389,41 +399,11 @@
                         <ChildContent>
                         <div class="capture-detail-actions">
                             <button type="button" class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => OpenPartitionAsync(detail))" disabled="@_busy">原文・分割</button>
-                            @if (_snapshot.Recording || _snapshot.Paused)
-                            {
-                                <button type="button" class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => StartLiveRangeFromDetailAsync(displayedLive, key, detail))" disabled="@_busy">この本文から区間を開始</button>
-                            }
-                            @if (_errorLabel == DetailLiveRangeFailureLabel) { @DialogFailure(DetailLiveRangeFailureLabel) }
                             @if (!ViewingLiveRecord || !_snapshot.Active)
                             {
                                 <button type="button" class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => CutHistoryOccurrenceAsync(displayedProfile, detail))" disabled="@_busy">ここから別経路</button>
                             }
                         </div>
-                        @foreach (var range in DetailRanges(key, detail))
-                        {
-                            var rangeEditor = _detailRangeEdit is { } edit && edit.RangeId == range.Id ? edit : null;
-                            <div @key="range.Id">
-                                <div class="capture-detail-actions">
-                                    <button id="@DetailRangeButtonId(range.Id)" type="button" class="scenario-action"
-                                        aria-expanded="@(rangeEditor is not null ? "true" : "false")"
-                                        @onclick="() => AtScope(displayedScope, () => EditDetailRange(key, range.Id))"
-                                        disabled="@(_busy || _detailRangeEdit is not null && rangeEditor is null)">@RangeName(range) の名前・タグ</button>
-                                    @if (range.Tags.Length > 0) { <span>@string.Join(" · ", range.Tags)</span> }
-                                    @if (rangeEditor is not null && _errorLabel == DetailRangeFailureLabel) { @DialogFailure(DetailRangeFailureLabel) }
-                                </div>
-                                @if (rangeEditor is not null)
-                                {
-                                    <div class="capture-inline-edit scenario-focus" role="group" aria-label="区間名とタグ" tabindex="-1" @ref="_detailRangeForm">
-                                        <CaptureRangeFields @bind-Name="rangeEditor.Name" @bind-Tags="rangeEditor.Tags"
-                                            AvailableTags="AvailableRangeTags" SuggestedTags="_gameSpeakers" Disabled="_busy" />
-                                        <div class="capture-detail-actions">
-                                            <button type="button" class="scenario-action" @onclick="() => CloseDetailRangeEdit(rangeEditor)" disabled="@_busy">キャンセル</button>
-                                            <button type="button" class="scenario-action scenario-action--primary" @onclick="() => AtScopeAsync(displayedScope, () => SaveDetailRangeAsync(rangeEditor, displayedProfile))" disabled="@(_busy || string.IsNullOrWhiteSpace(rangeEditor.Name))">名前とタグを保存</button>
-                                        </div>
-                                    </div>
-                                }
-                            </div>
-                        }
                         </ChildContent>
                     </CaptureOccurrenceDetail>
                 </aside>
@@ -846,8 +826,7 @@
         if (_launchMessage is { } launch) yield return ("起動後警告", launch);
         if (_initialError is { } initial) yield return ("シナリオの取得失敗", initial);
         if (_pollError is { } poll) yield return ("取得状態の更新失敗", poll);
-        if (!EditorOpen && (_flowOpen || _detailRangeEdit is null || _errorLabel != DetailRangeFailureLabel)
-            && (_flowOpen || _detailKey is null || _errorLabel != DetailLiveRangeFailureLabel) && _error is { } error)
+        if (!EditorOpen && _error is { } error)
             yield return (_errorLabel ?? (_flowOpen ? "経路の操作失敗" : _pickingRange ? "区間指定エラー" : "シナリオの操作失敗"), error);
         if (ViewingLiveRecord && _snapshot.Profile?.Id == _profileId && CaptureStatusLabel != _snapshot.Status) yield return (CaptureStatusLabel, _snapshot.Status);
         if (ViewingLiveRecord && Screenshots.Snapshot is { LastFailure: { } shot } screenshotStatus)
@@ -1117,6 +1096,16 @@
         _rangeListsVersion = displayed.OperationVersion;
         if (_unregisteredOnly && !priorRanges.Select(RangeFlowIdentity).SequenceEqual(_ranges.Select(RangeFlowIdentity)))
             await LoadItemsAsync();
+        else if (_rangeId != 0)
+        {
+            var previous = priorRanges.FirstOrDefault(range => range.Id == _rangeId);
+            var current = _ranges.FirstOrDefault(range => range.Id == _rangeId);
+            if (previous?.Start != current?.Start || previous?.End != current?.End)
+            {
+                if (current is null) _rangeId = 0;
+                await LoadItemsAsync();
+            }
+        }
     }
     private async Task LoadItemsAsync(bool? scrollToEnd = null, bool initial = false)
     {
@@ -1407,24 +1396,18 @@
     }
     private Task StartLiveRangeAsync(PlayRecordingTarget expected) => RunAsync(async () =>
     { await RecordingOperations.StartDesktopRangeAsync(expected); _snapshot = CaptureService.Snapshot; }, failureLabel: "区間開始失敗");
-    private Task StartLiveRangeFromDetailAsync(PlayRecordingTarget expected, CaptureOccurrenceKey key, CaptureTextItem item) =>
+    private Task StartLiveRangeFromRowAsync(PlayRecordingTarget expected, CaptureTextItem item) =>
         RunAsync(async () =>
         {
-            if (!IsDetailCurrent(key) || _detailItem?.Id != item.Id) return;
-            if (!ViewingLiveRecord || key.RecordId != expected.HistoryRoot)
+            if (!ViewingLiveRecord || _recordId != expected.HistoryRoot)
                 throw new CaptureRangeConflictException("正式記録中の作品・記録先にある本文を選んでください。");
             if (_rangeSelection is not null)
                 throw new CaptureRangeConflictException("区間草稿を保存または取り消してください。");
-            await RecordingOperations.StartDesktopRangeAsync(expected, item);
+            await RecordingOperations.StartDesktopRangeAsync(expected, await FindOccurrenceItemAsync(_recordId, item.StartPosition));
             _snapshot = CaptureService.Snapshot;
-        }, failureLabel: DetailLiveRangeFailureLabel);
+            ClearTextRange();
+        }, failureLabel: "本文からの区間開始失敗");
 
-    private IEnumerable<CaptureRange> RangesForRow(CaptureTextItem item)
-    {
-        var start = item.StartPosition;
-        var end = item.EndPosition;
-        return _ranges.Where(range => range.Intersects(start, end));
-    }
     private Task EndLiveRangeAsync(PlayRecordingTarget expected) => RunAsync(async () =>
     {
         _pendingLiveRange = await RecordingOperations.EndDesktopRangeAsync(expected);

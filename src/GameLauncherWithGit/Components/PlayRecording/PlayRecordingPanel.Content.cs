@@ -39,7 +39,7 @@ public partial class PlayRecordingPanel
     private string _editSpeaker = "";
     private sealed class GalleryImage(string source) { public string Source { get; } = source; }
     private GalleryImage? _galleryImage;
-    private string? _preferredGalleryImageId, _detailSuccess;
+    private string? _preferredGalleryImageId;
     private bool _detailCopySucceeded;
     private long? _selectedItemId;
     private ScenarioRangeFlowGraph? _graph;
@@ -229,13 +229,10 @@ public partial class PlayRecordingPanel
 
     private void CloseGallery()
     {
-        _detailRangeEdit = null;
-        _detailRangeButtons.Clear();
         _galleryItem = null;
         _galleryImage = null;
         _preferredGalleryImageId = null;
         _detailCopySucceeded = false;
-        _detailSuccess = null;
         _galleryError = false;
         _galleryLoading = false;
         _galleryIndex = 0;
@@ -267,7 +264,6 @@ public partial class PlayRecordingPanel
     {
         if (args.Key != "Escape" || args.IsComposing) return Task.CompletedTask;
         if (_editItem is not null) HandleEscape(target, args, CloseTextEditor);
-        else if (_detailRangeEdit is not null) HandleEscape(target, args, CloseDetailRangeEdit);
         else return CloseGalleryAsync(target);
         return Task.CompletedTask;
     }
@@ -289,28 +285,9 @@ public partial class PlayRecordingPanel
     private bool IsDetailCurrent(DisplayTarget target, CaptureOccurrenceKey key) => IsWorkspaceCurrent(target)
         && _galleryItem is { } item && key == new CaptureOccurrenceKey(target.Recording.HistoryRoot, item.StartPosition);
 
-    /// <summary>Starts selecting a range from the open occurrence using the existing shared draft path.</summary>
-    private void PickRangeFromDetail(DisplayTarget target, CaptureOccurrenceKey key)
-    {
-        if (ControlsDisabled || HasTextRange || _rangeDraft is not null || !IsDetailCurrent(target, key)) return;
-        _pickingRange = true;
-        _first = _galleryItem;
-        _last = null;
-        ReturnFromGallery();
-        FocusAfterRender(FocusTarget.RangePicker);
-    }
-
     /// <summary>Displays actual counts only after the metadata query returns for this page.</summary>
     private int? ImageCount(CaptureTextItem item) =>
         _imageCounts?.TryGetValue(new(item.SessionId, item.Sequence), out var count) == true ? count : null;
-
-    /// <summary>Returns saved ranges intersecting the selected UTF-16 text slice.</summary>
-    private IEnumerable<CaptureRange> RangesFor(CaptureTextItem item)
-    {
-        var start = item.StartPosition;
-        var end = item.EndPosition;
-        return _ranges?.Where(range => range.Intersects(start, end)) ?? [];
-    }
 
     private bool CanPageGallery(int direction) =>
         _galleryImages is { } images && _galleryIndex + direction >= 0 && _galleryIndex + direction < images.Count;

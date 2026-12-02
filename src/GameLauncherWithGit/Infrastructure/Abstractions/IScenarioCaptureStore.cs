@@ -25,7 +25,8 @@ public interface IScenarioCaptureStore
     Task<CaptureDeletionResult> DeleteCaptureOccurrenceAsync(long recordId, CaptureOccurrenceDeletionTarget target);
     Task<CaptureHistoryCounts> GetCaptureHistoryCountsAsync(long profileId);
     Task<CaptureDeletionResult> ClearCaptureHistoryAsync(long profileId);
-    Task UpdateCaptureRangeAsync(long profileId, long rangeId, string name, IReadOnlyCollection<string> tags);
+    Task UpdateCaptureRangeAsync(long profileId, long rangeId, string name, IReadOnlyCollection<string> tags,
+        CaptureRangeSelection? interval = null);
     Task DeleteCaptureRangeAsync(long profileId, long rangeId);
     Task<IReadOnlyList<CaptureRange>> GetCaptureRangesAsync(long profileId);
     Task<long> SaveCaptureRangeAsync(long profileId, string name, CapturePosition start, CapturePosition end, IReadOnlyCollection<string>? tags = null);

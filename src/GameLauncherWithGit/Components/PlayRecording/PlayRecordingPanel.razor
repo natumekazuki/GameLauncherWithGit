@@ -343,44 +343,47 @@
         {
             @if (!_textError) { <p>@(_textSearch is not null || _speakerSearch is not null || _unregisteredOnly ? "一致する本文はありません。" : "本文はありません。")</p> }
         }
-        else
-        {
-            <ul class="play-list">
-                @foreach (var item in _textItems)
-                {
-                    <li class="play-item" @key="item.Id" data-range-reading-row="@item.Id">
+            <CaptureRangeFeed @key="target.Workspace" Items="@(_textItems ?? [])" Ranges="@(_ranges ?? [])" RangeName="range => RangeName(range.Id)"
+                AvailableTags="_rangeTags" SuggestedTags="_speakers" Disabled="@(ControlsDisabled || _textError)" CanEdit="@(!_pickingRange)"
+                ModulePath="/assets/scenario-live-feed.js" Web="true" ReadRange="rangeId => OpenRangeAsync(target, rangeId)"
+                Save="edit => SaveFrameRangeAsync(target, edit)">
+                <RowContent Context="row">
+                    @{ var item = row.Source; }
+                    <article class="play-item" data-range-reading-row="@item.Id">
                         @if (_pickingRange)
                         {
                             <div class="play-row-content">
                                 <div class="play-row-main">
                                     <CaptureRowSpeaker Item="item" />
-                                    <p>@item.Text</p>
-                                    <CaptureRowRanges Ranges="RangesFor(item)" />
+                                    <p>@row.Text.Text</p>
                                 </div>
-                                <CaptureImageCount Count="@ImageCount(item)" Failed="@_imageCountsFailed" />
+                                @if (row.FirstSlice) { <CaptureImageCount Count="@ImageCount(item)" Failed="@_imageCountsFailed" /> }
                             </div>
                             <div class="play-actions">
-                                <button type="button" class="scenario-action play-icon-button" aria-label="ここから" aria-pressed="@Bool(_first?.Id == item.Id)" disabled="@(_busy || _textError)" @onclick="() => EditWorkspace(target, () => PickRangeEdge(item, true))"><CaptureIcon Name="Start" /></button>
-                                <button type="button" class="scenario-action play-icon-button" aria-label="ここまで" aria-pressed="@Bool(_last?.Id == item.Id)" disabled="@(_busy || _textError)" @onclick="() => EditWorkspace(target, () => PickRangeEdge(item, false))"><CaptureIcon Name="End" /></button>
+                                <button type="button" class="scenario-action play-icon-button" aria-label="ここから" aria-pressed="@Bool(_first?.StartPosition == row.Text.StartPosition)" disabled="@(_busy || _textError)" @onclick="() => EditWorkspace(target, () => PickRangeEdge(row.Text, true))"><CaptureIcon Name="Start" /></button>
+                                <button type="button" class="scenario-action play-icon-button" aria-label="ここまで" aria-pressed="@Bool(_last?.EndPosition == row.Text.EndPosition)" disabled="@(_busy || _textError)" @onclick="() => EditWorkspace(target, () => PickRangeEdge(row.Text, false))"><CaptureIcon Name="End" /></button>
+                                @if (_state?.CanFinish == true)
+                                {
+                                    <button type="button" class="scenario-action play-icon-button" title="この本文から区間を開始" aria-label="この本文から区間を開始"
+                                        @onclick="() => StartRangeFromRowAsync(target, row.Text)" disabled="@ControlsDisabled"><CaptureIcon Name="Live" /></button>
+                                }
                             </div>
                         }
                         else
                         {
                             <button type="button" class="play-row-content play-row-select scenario-focus" aria-current="@(_selectedItemId == item.Id ? "true" : null)"
-                                    @ref="_rowButtons[item.Id].Open" disabled="@(_busy || _textError)" @onclick="() => OpenDetailAsync(target, item)">
+                                    @ref="_rowButtons[item.Id].Open" disabled="@(_busy || _textError)" @onclick="() => OpenDetailAsync(target, row.Text)">
                                 <span class="play-row-main">
                                     <CaptureRowSpeaker Item="item" />
-                                    <span>@item.Text</span>
-                                    <CaptureRowRanges Ranges="RangesFor(item)" />
+                                    <span>@row.Text.Text</span>
                                 </span>
-                                <CaptureImageCount Count="@ImageCount(item)" Failed="@_imageCountsFailed" />
+                                @if (row.FirstSlice) { <CaptureImageCount Count="@ImageCount(item)" Failed="@_imageCountsFailed" /> }
                             </button>
                         }
-                    </li>
-                }
-            </ul>
-            @if (!_compactLayout) { @TextPagination(target) }
-        }
+                    </article>
+                </RowContent>
+            </CaptureRangeFeed>
+            @if (!_compactLayout && _textItems is { Count: > 0 }) { @TextPagination(target) }
         </div>
         @if (_galleryItem is not null) { @Gallery(target) }
         </div>
@@ -435,47 +438,11 @@
                 {
                     <CaptureFailureDetails Label="@detailError.Label" Detail="@detailError.Detail" Web="true" />
                 }
-                @if (_detailSuccess is { } detailSuccess) { <span role="status">@detailSuccess</span> }
                 </Status>
                 <ChildContent>
                 <div class="play-actions">
-                    @if (!HasTextRange && _rangeDraft is null)
-                    {
-                        <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => PickRangeFromDetail(target, key)">区間をここから選ぶ</button>
-                    }
-                    @if (_state?.CanFinish == true)
-                    {
-                        <button type="button" class="scenario-action" disabled="@ControlsDisabled"
-                                @onclick="() => StartRangeFromDetailAsync(target, key, item)">この本文から区間を開始</button>
-                    }
                     <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => CutPathAsync(target, item)">ここから別経路</button>
                 </div>
-                @foreach (var range in RangesFor(item))
-                {
-                    var label = RangeName(range.Id);
-                    if (!_detailRangeButtons.TryGetValue(range.Id, out var rangeButton))
-                        _detailRangeButtons[range.Id] = rangeButton = new();
-                    <div class="play-detail-range" @key="range.Id">
-                        <p>@label@if (range.Tags.Length > 0) { <small> · @string.Join(" · ", range.Tags)</small> }</p>
-                        @if (_detailRangeEdit is { } draft && draft.Id == range.Id)
-                        {
-                            <div class="play-stack" role="group" aria-label="@($"{label}の名前・タグ")">
-                                <CaptureRangeFields @key="draft" Name="@draft.Name" NameChanged="value => EditWorkspace(target, () => { if (IsDetailRangeEditCurrent(target, draft)) draft.Name = value; })"
-                                                    Tags="draft.Tags" TagsChanged="value => EditWorkspace(target, () => { if (IsDetailRangeEditCurrent(target, draft)) draft.Tags = value; })"
-                                                    AvailableTags="_rangeTags" SuggestedTags="_speakers" AutoFocus="true" Disabled="ControlsDisabled" />
-                                <div class="play-actions">
-                                    <button type="button" class="scenario-action scenario-action--primary" disabled="@(ControlsDisabled || !draft.CanSave)" @onclick="() => SaveDetailRangeAsync(target, draft)">名前・タグを保存</button>
-                                    <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => EditWorkspace(target, CloseDetailRangeEdit)">閉じる</button>
-                                </div>
-                            </div>
-                        }
-                        else
-                        {
-                            <button type="button" class="scenario-action" @ref="rangeButton.Open" aria-label="@($"{label}の名前・タグを編集")"
-                                    disabled="@ControlsDisabled" @onclick="() => OpenDetailRangeEdit(target, key, range)">名前・タグを編集</button>
-                        }
-                    </div>
-                }
                 </ChildContent>
             </CaptureOccurrenceDetail>
         }

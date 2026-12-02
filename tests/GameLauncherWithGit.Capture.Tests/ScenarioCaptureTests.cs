@@ -1244,6 +1244,34 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(new CaptureHistoryCounts(1, 1, 0), await _store.GetCaptureHistoryCountsAsync(profile.Id));
     }
 
+    [Fact]
+    public async Task RangeBoundariesCanTouchButFailedUpdatesKeepTheSavedDefinition()
+    {
+        var (profile, session) = await StartAsync();
+        const string body = "前🎮中😀後";
+        await _store.AppendCaptureAsync(session, Receive(1, body), new());
+        var original = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id));
+        CapturePosition At(int offset) => new(session, 1, offset);
+
+        var first = await _store.SaveCaptureRangeAsync(profile.Id, "前半", At(0), At(1));
+        var second = await _store.SaveCaptureRangeAsync(profile.Id, "後半", At(6), At(7));
+        await _store.UpdateCaptureRangeAsync(profile.Id, first, "前の区間", ["前"], new(profile.Id, At(0), At(6)));
+        await Assert.ThrowsAsync<CaptureRangeConflictException>(() =>
+            _store.UpdateCaptureRangeAsync(profile.Id, first, "保存しない", ["変更しない"], new(profile.Id, At(0), At(7))));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _store.UpdateCaptureRangeAsync(profile.Id, first, "保存しない", [], new(profile.Id, At(0), At(2))));
+
+        var ranges = await _store.GetCaptureRangesAsync(profile.Id);
+        Assert.Equal(first, ranges[0].Id);
+        Assert.Equal("前の区間", ranges[0].Name);
+        Assert.Equal(new[] { "前" }, ranges[0].Tags);
+        Assert.Equal(second, ranges[1].Id);
+        Assert.Equal(ranges[1].Start, ranges[0].End);
+        Assert.Equal("前🎮中😀", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: first)).Text);
+        Assert.Equal("後", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: second)).Text);
+        Assert.Equal(original, Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id)));
+    }
+
     private sealed class FakeHost : ILunaCaptureHost
     {
         public event Action<CaptureSource, string>? Output;
