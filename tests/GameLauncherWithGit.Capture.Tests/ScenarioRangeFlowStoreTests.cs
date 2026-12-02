@@ -145,6 +145,74 @@ public sealed class ScenarioRangeFlowStoreTests : IAsyncLifetime
         Assert.Empty(await _store.GetGameCaptureItemsAsync(record, rangeId: range));
     }
 
+    [Fact]
+    public async Task SavedDiagramDropsOnlySelectedEdgeAndNewObservationCanRestoreIt()
+    {
+        var record = await CreateRecordAsync("diagram");
+        string[] left = ["合成された物語のはじまりを少しずつ読んだ。", "次の場面に進む前に古い地図を広げた。", "窓を開けると曇り空が見えた。"];
+        string[] right = ["石造りの廊下の奥に誰かの足音が聞こえた。", "かばんから大切な鍵を取り出してみた。", "向こうの戸を開けると不思議な部屋だった。"];
+        var session = await AppendTraceAsync(record, [.. left, .. right]);
+        await _store.SaveCaptureRangeAsync(record, "前半", new(session, 1, 0), new(session, 3, left[^1].Length));
+        await _store.SaveCaptureRangeAsync(record, "後半", new(session, 4, 0), new(session, 6, right[^1].Length));
+        var material = await _store.GetScenarioMaterialAsync(record, new());
+        var diagram = await _store.ReadScenarioFlowDiagramAsync(material);
+        var originalEdge = Assert.Single(diagram.Edges);
+        var reversed = ScenarioRangeFlowEdits.Connect(diagram with { Edges = [] }, originalEdge.ToId, originalEdge.FromId);
+        await _store.SaveScenarioFlowDiagramAsync(record, reversed);
+
+        await using var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Database);
+        var current = await reopened.ReadScenarioFlowDiagramAsync(await reopened.GetScenarioMaterialAsync(record, new()));
+        var manual = Assert.Single(current.Edges);
+        Assert.Equal(new ScenarioRangeFlowEdge(originalEdge.ToId, originalEdge.FromId), manual);
+        Assert.Equal(diagram.Nodes.Select(node => node.Id), current.Nodes.Select(node => node.Id));
+        Assert.Equal(2, (await reopened.GetCaptureRangesAsync(record)).Count);
+        Assert.Equal(6, (await reopened.GetGameCaptureItemsAsync(record)).Count);
+        Assert.Single(ScenarioRangeFlowProjector.Build(material).Edges);
+
+        await AppendTraceAsync(record, [.. left, .. right]);
+        var refreshed = await reopened.ReadScenarioFlowDiagramAsync(await reopened.GetScenarioMaterialAsync(record, new()));
+        Assert.Contains(originalEdge, refreshed.Edges);
+        Assert.Contains(manual, refreshed.Edges);
+    }
+
+    [Fact]
+    public async Task MergeKeepsBothOriginalBranchesAndSharesLaterRouteUntilItsFirstDifference()
+    {
+        var record = await CreateRecordAsync("merge");
+        var label = "森へ向かう";
+        string[] start = ["朝になって目印のある大きな道に向かった。", "かばんの荷物を確認してから歩き出した。", "通りの角に差し掛かると声が聞こえた。"];
+        string[] end = ["丘の上で同じ友人と再会することになった。", "二人は休んでから景色を見に行くことにした。", "沈む夕日を見つめながら旅の話を続けた。"];
+        var one = await AppendTraceAsync(record, [.. start, "赤い道", "赤い橋", .. end]);
+        var two = await AppendTraceAsync(record, [.. start, label, "木の橋", .. end]);
+        var three = await AppendTraceAsync(record, [.. start, label, "石の橋", .. end]);
+        foreach (var session in new[] { one, two, three })
+            await _store.SaveCaptureRangeAsync(record, "道", new(session, 1, 0), new(session, 8, end[^1].Length));
+        var shot = await _store.SaveScreenshotAsync(new(record, new(two, 4)), new(1, 1, new string('c', 64), [1]), Time);
+        var material = await _store.GetScenarioMaterialAsync(record, new());
+        var diagram = await _store.ReadScenarioFlowDiagramAsync(material);
+        var bySession = diagram.Nodes.ToDictionary(node => node.Start.SessionId);
+        var preview = await ScenarioRangeFlowMerger.BuildAsync(_store, record, diagram,
+            new([bySession[one].Id, bySession[two].Id], [bySession[three].Id]));
+        var shared = Assert.Single(preview.Nodes, node => node.Start.Sequence == 4 && node.Sources.Count == 2);
+        var page = await ScenarioFlowRangeReader.ReadAsync(_store, _store, record, shared, 0);
+        Assert.Equal(new[] { label, label }, page.Items.Select(item => item.Text));
+        Assert.Equal(new[] { two, three }, page.Items.Select(item => item.SessionId));
+        var attachment = Assert.Single(page.Attachments, metadata => metadata.Images.Count > 0);
+        Assert.Equal(new CaptureEventKey(two, 4), attachment.Event);
+        Assert.Equal(shot.ImageId, Assert.Single(attachment.Images).ImageId);
+        Assert.Equal(2, preview.Edges.Count(edge => edge.FromId == shared.Id));
+        var reunion = Assert.Single(preview.Nodes, node => node.Start.Sequence == 6);
+        Assert.Equal(3, preview.Edges.Count(edge => edge.ToId == reunion.Id));
+        Assert.Equal(3, reunion.Sources.Count);
+
+        await _store.SaveScenarioFlowDiagramAsync(record, preview);
+        var reopened = await _store.ReadScenarioFlowDiagramAsync(await _store.GetScenarioMaterialAsync(record, new()));
+        Assert.Equal(preview.Edges, reopened.Edges);
+        Assert.Equal(shared.Sources.ToArray(), reopened.Nodes.Single(node => node.Id == shared.Id).Sources.ToArray());
+        Assert.Equal(3, (await _store.GetCaptureRangesAsync(record)).Count);
+        Assert.Equal(24, (await _store.GetGameCaptureItemsAsync(record)).Count);
+    }
+
     /// <summary>Registers a synthetic record without launching an executable or opening a repository.</summary>
     private async Task<long> CreateRecordAsync(string gameId)
     {

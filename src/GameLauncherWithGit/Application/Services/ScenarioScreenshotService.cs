@@ -277,6 +277,9 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
         return new(target.Event, saved.ImageId);
     }
 
+    internal Task<IReadOnlyList<ScenarioScreenshotEventMetadata>> GetFlowRangeAttachmentsAsync(long profileId,
+        IReadOnlyCollection<CaptureEventKey> events) => _store.GetEventScreenshotMetadataAsync(profileId, events);
+
     internal async Task<IReadOnlyList<PlayRecordingScreenshot>> GetPlayScreenshotsAsync(long profileId, CaptureEventKey key)
     {
         try

@@ -117,10 +117,12 @@ internal static class PlayRecordingWebApplication
         MapAsset(app, "play-recording.js", "text/javascript; charset=utf-8");
         MapDesktopAsset(app, "scenario-live-feed.js", "text/javascript; charset=utf-8");
         MapDesktopAsset(app, "capture-speaker.js", "text/javascript; charset=utf-8");
+        MapDesktopAsset(app, "scenario-flow.js", "text/javascript; charset=utf-8");
         MapDesktopStyle(app, "scenario-shared.css");
         MapDesktopStyle(app, "capture-tags.css");
         MapDesktopStyle(app, "capture-speaker.css");
         MapDesktopStyle(app, "scenario-flow.css");
+        MapDesktopStyle(app, "scenario-flow-range.css");
         MapDesktopStyle(app, "play-recording-panel.css");
 
         var components = app.MapRazorComponents<PlayRecordingRoot>().AddInteractiveServerRenderMode(options =>
