@@ -48,8 +48,8 @@ public sealed partial class SqliteGameLibraryStore : IScenarioFlowDiagramStore
         await using var connection = await OpenConnectionAsync(default);
         await using var transaction = connection.BeginTransaction();
         var saved = await ReadSavedDiagramAsync(connection, transaction, recordId);
-        var version = await ReadScenarioMaterialVersionAsync(connection, transaction, recordId);
-        if (diagram.Version is not { } expected || expected.Observation != version || expected.Edit != (saved?.Version?.Edit ?? 0))
+        if (diagram.Version is not { } expected || expected.Observation.CaptureGameId != recordId ||
+            expected.Edit != (saved?.Version?.Edit ?? 0))
             throw new InvalidOperationException("フローが更新されました。読み込み直してから保存してください。");
         var next = diagram with { Version = expected with { Edit = expected.Edit + 1 } };
         await using var save = CaptureCommand(connection, transaction, """
