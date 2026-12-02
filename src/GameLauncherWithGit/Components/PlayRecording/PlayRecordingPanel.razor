@@ -429,7 +429,7 @@
                 ImageError="@(_galleryError ? "選んだ本文の画像を読み込めませんでした。" : null)" Disabled="ControlsDisabled"
                 Close="selected => IsDetailCurrent(target, selected) ? CloseGalleryAsync(target) : Task.CompletedTask"
                 Edit="request => IsDetailCurrent(target, request.Occurrence) ? EditTextAsync(target, item, request.Speaker) : Task.CompletedTask"
-                Copy="selected => CopyDetailAsync(target, selected)"
+                Copy="selected => CopyDetailAsync(target, selected)" CopySucceeded="_detailCopySucceeded"
                 RetryImages="selected => ReadForDisplayedTargetAsync(target, () => IsDetailCurrent(target, selected) ? LoadGalleryImageAsync() : Task.CompletedTask)"
                 MoveImage="request => PageGalleryAsync(target, request)"
                 ImageDecodeFailed="request => { if (shownImage is not null && IsDetailCurrent(target, request.Occurrence) && request.Source == shownImage.Source) GalleryDecodeFailed(shownImage); }">

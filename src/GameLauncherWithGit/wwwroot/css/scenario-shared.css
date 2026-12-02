@@ -115,10 +115,17 @@
     flex-wrap: wrap;
     gap: .45rem;
 }
-.capture-occurrence-heading time {
-    margin-inline-end: auto;
+.capture-occurrence-heading time,
+.capture-occurrence-copy-status {
     color: var(--scenario-muted);
     font-size: .8rem;
+}
+.capture-occurrence-heading time { margin-inline-end: auto; }
+.capture-occurrence-copy-status {
+    flex: 1;
+    min-inline-size: 0;
+    text-align: end;
+    overflow-wrap: anywhere;
 }
 .capture-occurrence-icon.scenario-action {
     inline-size: 2.75rem;
@@ -168,7 +175,7 @@
 .capture-occurrence-image {
     position: relative;
     flex: 1 1 0;
-    min-block-size: 6rem;
+    min-block-size: 2rem;
     margin: 0;
 }
 .capture-occurrence-image img {

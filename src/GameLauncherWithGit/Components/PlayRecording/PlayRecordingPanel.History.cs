@@ -144,6 +144,7 @@ public partial class PlayRecordingPanel
     {
         if (!IsDetailCurrent(target, key) || _galleryItem is not { } item) return;
         _detailSuccess = null;
+        _detailCopySucceeded = false;
         try { await Js.InvokeVoidAsync("playRecordingText.copy", item.Text); }
         catch (JSException)
         {
@@ -151,6 +152,7 @@ public partial class PlayRecordingPanel
                 _actionError = new("コピー失敗", "本文をコピーできませんでした。ブラウザーのクリップボード設定を確認してください。");
             return;
         }
+        _detailCopySucceeded = IsDetailCurrent(target, key);
     });
 
     private async Task LoadGalleryImageAsync(bool refreshList = true)

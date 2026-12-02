@@ -20,6 +20,7 @@ public partial class Capture
     private int _detailImageIndex;
     private string? _detailImageSource, _detailImageError, _detailOpener;
     private bool _detailImagesLoading, _focusDetail, _restoreDetailFocus;
+    private bool _detailCopySucceeded;
     private bool _correctionOpen;
     private bool? _focusCorrectionSpeaker;
     private ElementReference _detailHost, _correctionClassification;
@@ -79,6 +80,7 @@ public partial class Capture
         _detailItem = item;
         _detailKey = key;
         _detailOpener = opener;
+        _detailCopySucceeded = false;
         _detailRangeEdit = null;
         _restoreDetailRangeFocus = null;
         _focusDetailRange = false;
@@ -253,7 +255,9 @@ public partial class Capture
     private Task CopyDetailAsync(CaptureOccurrenceKey key) => RunAsync(async () =>
     {
         if (!IsDetailCurrent(key) || _detailItem is not { } item) return;
+        _detailCopySucceeded = false;
         await ScenarioClipboard.SetTextAsync(item.Text);
+        _detailCopySucceeded = IsDetailCurrent(key);
     }, failureLabel: "本文のコピー失敗");
 
     /// <summary>Closes presentation without discarding an unfinished correction or range draft.</summary>

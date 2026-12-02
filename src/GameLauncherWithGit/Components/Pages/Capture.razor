@@ -354,7 +354,7 @@
                     <CaptureOccurrenceDetail @key="key" RecordId="key.RecordId" Item="detail"
                         ImageCount="@(_detailImages?.Count ?? ScreenshotCount(detail))" ImageIndex="_detailImageIndex"
                         ImageSource="@_detailImageSource" ImageError="@_detailImageError" ImagesLoading="_detailImagesLoading" Disabled="_busy"
-                        Close="CloseDetail" Edit="EditDetail" Editing="_correctionOpen" Copy="CopyDetailAsync" RetryImages="RetryDetailImagesAsync"
+                        Close="CloseDetail" Edit="EditDetail" Editing="_correctionOpen" Copy="CopyDetailAsync" CopySucceeded="_detailCopySucceeded" RetryImages="RetryDetailImagesAsync"
                         MoveImage="MoveDetailImageAsync" ImageDecodeFailed="DetailDecodeFailed">
                         <ImageActions>
                             @if (shownImage is not null && _detailImageSource is not null)

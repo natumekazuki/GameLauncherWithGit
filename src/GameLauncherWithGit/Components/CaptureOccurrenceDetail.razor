@@ -7,6 +7,7 @@
         <time datetime="@Item.ReceivedAt.ToString("O")">@Item.ReceivedAt.ToLocalTime().ToString("M/d HH:mm:ss")</time>
         @if (Copy.HasDelegate)
         {
+            <span class="capture-occurrence-copy-status" role="status">@(CopySucceeded ? "本文をコピーしました。" : null)</span>
             <button type="button" class="scenario-action capture-occurrence-icon" title="本文をコピー" aria-label="本文をコピー"
                     disabled="@Disabled" @onclick="() => Copy.InvokeAsync(key)"><CaptureIcon Name="Copy" /></button>
         }
@@ -54,6 +55,7 @@
     [Parameter] public bool ImagesLoading { get; set; }
     [Parameter] public string? ImageError { get; set; }
     [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool CopySucceeded { get; set; }
 
     [Parameter] public bool Editing { get; set; }
     [Parameter] public RenderFragment? Correction { get; set; }

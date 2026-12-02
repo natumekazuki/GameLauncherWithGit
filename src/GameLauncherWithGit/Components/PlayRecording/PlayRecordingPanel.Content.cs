@@ -41,6 +41,7 @@ public partial class PlayRecordingPanel
     private sealed class GalleryImage(string source) { public string Source { get; } = source; }
     private GalleryImage? _galleryImage;
     private string? _preferredGalleryImageId, _detailSuccess;
+    private bool _detailCopySucceeded;
     private long? _selectedItemId;
     private ScenarioRangeFlowGraph? _graph;
     private bool _matchingComplete;
@@ -236,6 +237,7 @@ public partial class PlayRecordingPanel
         _galleryItem = null;
         _galleryImage = null;
         _preferredGalleryImageId = null;
+        _detailCopySucceeded = false;
         _detailSuccess = null;
         _galleryError = false;
         _galleryLoading = false;
