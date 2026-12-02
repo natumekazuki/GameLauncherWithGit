@@ -103,8 +103,67 @@
     flex-direction: column;
     block-size: 100%;
     min-inline-size: 0;
+    gap: .65rem;
 }
 .capture-occurrence-detail > * { flex: none; }
+.capture-occurrence-heading,
+.capture-occurrence-meta,
+.capture-occurrence-actions,
+.capture-occurrence-image-nav {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .45rem;
+}
+.capture-occurrence-heading time,
+.capture-occurrence-copy-status {
+    color: var(--scenario-muted);
+    font-size: .8rem;
+}
+.capture-occurrence-heading time { margin-inline-end: auto; }
+.capture-occurrence-copy-status {
+    flex: 1;
+    min-inline-size: 0;
+    text-align: end;
+    overflow-wrap: anywhere;
+}
+.capture-occurrence-icon.scenario-action {
+    inline-size: 2.75rem;
+    padding: .4rem;
+}
+.capture-occurrence-meta .scenario-action {
+    min-block-size: 2.5rem;
+    background: transparent;
+    font-size: .875rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    text-align: start;
+}
+.capture-occurrence-meta .scenario-action:hover { background: var(--scenario-action-hover); }
+.capture-occurrence-meta svg { flex: none; inline-size: .9rem; }
+.capture-occurrence-speaker { color: #b8d7ff; }
+.capture-occurrence-text {
+    margin: 0;
+    font-size: 1.125rem;
+    line-height: 1.75;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.capture-occurrence-correction {
+    padding: .65rem;
+    border: 1px solid var(--scenario-border);
+    border-radius: .45rem;
+}
+.capture-occurrence-secondary {
+    border-block-start: 1px solid var(--scenario-border);
+    padding-block-start: .25rem;
+}
+.capture-occurrence-secondary summary {
+    inline-size: fit-content;
+    padding: .5rem .25rem;
+    color: var(--scenario-muted);
+    cursor: pointer;
+}
 .capture-occurrence-images {
     display: flex;
     flex-direction: column;
@@ -126,6 +185,7 @@
     inline-size: 100%;
     block-size: 100%;
     object-fit: contain;
+    object-position: center top;
 }
 .capture-occurrence-images .scenario-loading-label {
     position: absolute;

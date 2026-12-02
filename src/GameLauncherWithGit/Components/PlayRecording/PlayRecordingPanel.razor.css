@@ -28,12 +28,6 @@
 .play-text-work { flex:1 1 auto; min-height:7rem; min-width:0; display:grid; grid-template-columns:minmax(0,1fr); position:relative; }
 .play-text-scroll { min-width:0; min-height:0; overflow:auto; overflow-anchor:none; }
 .play-detail { min-width:0; min-height:0; padding:.65rem; overflow:auto; background:var(--scenario-surface); border:1px solid var(--scenario-border); border-radius:.5rem; }
-.play-detail ::deep .capture-occurrence-detail { gap:.65rem; }
-.play-detail ::deep .capture-occurrence-heading,
-.play-shell ::deep .capture-occurrence-actions,
-.play-shell ::deep .capture-occurrence-image-nav { display:flex; align-items:center; flex-wrap:wrap; gap:.45rem; }
-.play-detail ::deep .capture-occurrence-heading { justify-content:space-between; }
-.play-detail ::deep .capture-occurrence-text { white-space:pre-wrap; }
 .play-detail-range { display:grid; gap:.45rem; justify-items:start; border-top:1px solid var(--scenario-border); padding-block-start:.55rem; }
 .play-detail-range > .play-stack { inline-size:100%; }
 .play-search { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; align-items:center; gap:.375rem; }

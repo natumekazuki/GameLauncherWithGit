@@ -14,7 +14,8 @@ public partial class PlayRecordingPanel
     [Inject] private IJSRuntime Js { get; set; } = default!;
 
     private enum Pane { Text, Paths }
-    private enum FocusTarget { FinishImpact, FinishButton, Pause, Resume, Screenshot, RangeStatus, RangeStart, RangePicker, RangeDraft, RangeEditor, Ranges, Classification, EditButton, PathRow, Gallery, GalleryButton, DetailRange, Text }
+    private enum FocusTarget { FinishImpact, FinishButton, Pause, Resume, Screenshot, RangeStatus, RangeStart, RangePicker, RangeDraft, RangeEditor, Ranges, Classification, Speaker, EditButton, PathRow, Gallery, GalleryButton, DetailRange, Text }
+    private CaptureSpeakerField? _editSpeakerField;
     private (FocusTarget Target, long ItemId)? _nextFocus;
     private ElementReference _finishImpact, _finishButton, _rangeStatus, _rangeDraftButton, _rangeEditorHeading,
         _startRangeButton, _pickRangeButton, _rangesTab, _editClassification, _galleryHeading, _screenshotButton;
@@ -88,6 +89,13 @@ public partial class PlayRecordingPanel
                 if (_compactLayout) await _finishButton.FocusAsync(preventScroll: true);
                 else if (_recordingBar is not null) await _recordingBar.FocusPauseAsync();
             }
+            catch (JSDisconnectedException) { }
+            return;
+        }
+
+        if (request.Target == FocusTarget.Speaker && _pane == Pane.Text && _editItem?.Id == request.ItemId && _editSpeakerField is not null)
+        {
+            try { await _editSpeakerField.FocusInputAsync(); }
             catch (JSDisconnectedException) { }
             return;
         }

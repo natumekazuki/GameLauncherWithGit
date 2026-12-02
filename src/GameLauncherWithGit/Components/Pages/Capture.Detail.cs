@@ -19,10 +19,12 @@ public partial class Capture
     private DetailImageDeletion? _detailImageDeletion;
     private int _detailImageIndex;
     private string? _detailImageSource, _detailImageError, _detailOpener;
-    private string? _detailMessage;
     private bool _detailImagesLoading, _focusDetail, _restoreDetailFocus;
-    private bool _correctionOpen, _focusCorrection;
-    private ElementReference _detailHost, _correctionHost;
+    private bool _detailCopySucceeded;
+    private bool _correctionOpen;
+    private bool? _focusCorrectionSpeaker;
+    private ElementReference _detailHost, _correctionClassification;
+    private CaptureSpeakerField? _correctionSpeaker;
     private DetailRangeEdit? _detailRangeEdit;
     private long? _restoreDetailRangeFocus;
     private bool _focusDetailRange;
@@ -78,7 +80,7 @@ public partial class Capture
         _detailItem = item;
         _detailKey = key;
         _detailOpener = opener;
-        _detailMessage = null;
+        _detailCopySucceeded = false;
         _detailRangeEdit = null;
         _restoreDetailRangeFocus = null;
         _focusDetailRange = false;
@@ -253,8 +255,9 @@ public partial class Capture
     private Task CopyDetailAsync(CaptureOccurrenceKey key) => RunAsync(async () =>
     {
         if (!IsDetailCurrent(key) || _detailItem is not { } item) return;
+        _detailCopySucceeded = false;
         await ScenarioClipboard.SetTextAsync(item.Text);
-        _detailMessage = "本文をコピーしました。";
+        _detailCopySucceeded = IsDetailCurrent(key);
     }, failureLabel: "本文のコピー失敗");
 
     /// <summary>Closes presentation without discarding an unfinished correction or range draft.</summary>
@@ -272,12 +275,12 @@ public partial class Capture
         _detailItem = null;
         _detailKey = null;
         _detailImages = null;
-        _detailMessage = null;
         _detailRangeEdit = null;
         _restoreDetailRangeFocus = null;
         _focusDetailRange = false;
         _detailImageSource = _detailImageError = null;
         _detailImagesLoading = _focusDetail = _correctionOpen = false;
+        _focusCorrectionSpeaker = null;
     }
 
     private void HandleDetailKey(KeyboardEventArgs args)
@@ -285,6 +288,7 @@ public partial class Capture
         if (args.Key != "Escape" || args.IsComposing || _busy) return;
         // Close the innermost editor before dismissing the selected occurrence.
         if (_detailRangeEdit is { } editor) CloseDetailRangeEdit(editor);
+        else if (_correctionOpen) DiscardCorrection();
         else if (_detailKey is { } key) CloseDetail(key);
     }
 
@@ -306,7 +310,7 @@ public partial class Capture
             return;
         }
         if (DetailRanges(key, item).FirstOrDefault(range => range.Id == rangeId) is not { } range) return;
-        _error = _errorLabel = _detailMessage = null;
+        _error = _errorLabel = null;
         _detailRangeEdit = new(key, range);
         _focusDetailRange = true;
     }
@@ -339,8 +343,9 @@ public partial class Capture
     }, failureLabel: DetailRangeFailureLabel);
 
     /// <summary>Resumes the current item’s correction draft without replacing an unsaved draft for another line.</summary>
-    private async Task EditDetail(CaptureOccurrenceKey key)
+    private async Task EditDetail((CaptureOccurrenceKey Occurrence, bool Speaker) request)
     {
+        var (key, speaker) = request;
         if (!IsDetailCurrent(key) || _detailItem is not { } item || _edit is { } edit && edit.StartPosition != key.Position) return;
         var scope = _displayedScope;
         if (_edit is null)
@@ -349,11 +354,13 @@ public partial class Capture
             _editLabel = item.LabelId ?? 0;
             _editSpeaker = item.Speaker ?? "";
         }
+        var editingItem = _edit;
+        var alreadyOpen = _correctionOpen;
         _correctionOpen = true;
-        _focusCorrection = true;
-        if (scope is null) return;
+        _focusCorrectionSpeaker = speaker && !IsNarration(_editLabel);
+        if (alreadyOpen || scope is null) return;
         var speakers = await ReadGameSpeakersAsync(scope.RecordId);
-        bool IsCurrentEdit() => _correctionOpen && ReferenceEquals(item, _edit) && IsDetailCurrent(key);
+        bool IsCurrentEdit() => _correctionOpen && ReferenceEquals(editingItem, _edit) && IsDetailCurrent(key);
         if (IsCurrentEdit() && await CanPublishAsync(scope) && IsCurrentEdit())
             _gameSpeakers = speakers;
     }
@@ -367,6 +374,7 @@ public partial class Capture
     private void DiscardCorrection()
     {
         _correctionOpen = false;
+        _focusCorrectionSpeaker = null;
         _edit = null;
     }
 
@@ -385,10 +393,11 @@ public partial class Capture
             await _module.InvokeVoidAsync("focusTextDetailOpener", _detailOpener);
             _detailOpener = null;
         }
-        if (_focusCorrection && _correctionOpen && _detailKey is not null)
+        if (_focusCorrectionSpeaker is { } speaker && _correctionOpen)
         {
-            _focusCorrection = false;
-            await _correctionHost.FocusAsync();
+            _focusCorrectionSpeaker = null;
+            if (speaker && _correctionSpeaker is not null) await _correctionSpeaker.FocusInputAsync();
+            else await _correctionClassification.FocusAsync();
         }
         if (_restoreDetailRangeFocus is { } rangeId && _detailKey is not null)
         {
