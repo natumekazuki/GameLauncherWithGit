@@ -17,16 +17,12 @@ public partial class PlayRecordingPanel
         var livePageRevision = _livePageRevision;
         var before = _olderPages.Count == 0 ? _pausedBefore : _olderPages[^1];
         var rangeId = _textRangeId;
-        var interval = _openedFlowRange is { SavedRangeId: null } observed
-            ? new CaptureRangeSelection(target.Recording.HistoryRoot, observed.Start, observed.End) : null;
         var version = Operations.LiveFeedVersion;
         var speakers = Operations.LiveFeedSpeakerVersion;
         var initialTail = _latest && before is null && !HasTextRange && !_unregisteredOnly && _textItems is null && _galleryItem is null;
         PlayRecordingPage? page = null;
-        await ReadAsync(target, "texts", gameId => interval is null
-                ? Operations.GetItemsAsync(gameId, target.Recording, TextPageSize, before: before,
-                    rangeId: rangeId, textSearch: _textSearch, speakerSearch: _speakerSearch, unregisteredOnly: _unregisteredOnly)
-                : Operations.GetObservedIntervalItemsAsync(gameId, target.Recording, interval, TextPageSize, before, _textSearch, _speakerSearch),
+        await ReadAsync(target, "texts", gameId => Operations.GetItemsAsync(gameId, target.Recording, TextPageSize, before: before,
+                rangeId: rangeId, textSearch: _textSearch, speakerSearch: _speakerSearch, unregisteredOnly: _unregisteredOnly),
             value => page = value, () => { if (livePageRevision == _livePageRevision) _textError = true; },
             _textItems is null ? loading => _textLoading = loading : null);
         if (page is null || !IsWorkspaceCurrent(target) || livePageRevision != _livePageRevision) return;
@@ -110,20 +106,11 @@ public partial class PlayRecordingPanel
 
     private static string? Optional(string input) => string.IsNullOrWhiteSpace(input) ? null : input.Trim();
 
-    /// <summary>Uses the selected ID or bounded interval from the currently authorized chart.</summary>
-    private Task OpenFlowRangeAsync(DisplayTarget target, ScenarioRangeFlowNode node) => ReadForDisplayedTargetAsync(target, async () =>
+    private async Task<ScenarioRangeFlowGraph> SaveFlowAsync(DisplayTarget target, ScenarioRangeFlowGraph draft)
     {
-        if (_pane != Pane.Paths || _pathsLoading || _pathsNeedReload || _pathsError ||
-            _graph?.Nodes.Contains(node) != true) return;
-        _textSearchInput = _speakerSearchInput = "";
-        _textSearch = _speakerSearch = null;
-        _savedRangesOpen = false;
-        await OpenTextViewAsync(node.SavedRangeId, node);
-        if (!IsWorkspaceCurrent(target)) return;
-        _restoreReadingPosition = 0;
-        FreezeTextPage();
-        FocusAfterRender(FocusTarget.Text);
-    });
+        var saved = await UseAsync(target, game => Operations.SaveFlowDiagramAsync(game, target.Recording, draft));
+        return _graph = saved;
+    }
 
     private Task OpenCapturedEventAsync(DisplayTarget target, PlayRecordingScreenshotResult shot) =>
         ReadForDisplayedTargetAsync(target, () => OpenResolvedTextAsync(target, new(shot.Event.SessionId, shot.Event.Sequence, 0), shot.ImageId));
