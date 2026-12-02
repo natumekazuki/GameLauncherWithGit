@@ -41,6 +41,7 @@ public partial class PlayRecordingPanel
     private sealed class GalleryImage(string source) { public string Source { get; } = source; }
     private GalleryImage? _galleryImage;
     private string? _preferredGalleryImageId, _detailSuccess;
+    private bool _detailCopySucceeded;
     private long? _selectedItemId;
     private ScenarioRangeFlowGraph? _graph;
     private bool _matchingComplete;
@@ -214,18 +215,12 @@ public partial class PlayRecordingPanel
         _first = _last = null;
     }
 
-    private void BeginTextEdit(CaptureTextItem item)
+    private void BeginTextEdit(CaptureTextItem item, bool speaker)
     {
         _editItem = item;
         _editLabel = item.LabelId ?? 0;
         _editSpeaker = item.Speaker ?? "";
-        FocusAfterRender(FocusTarget.Classification, item.Id);
-    }
-
-    private void CancelTextEdit()
-    {
-        if (_editItem is not null) FocusAfterRender(FocusTarget.Gallery);
-        CloseTextEditor();
+        FocusAfterRender(speaker ? FocusTarget.Speaker : FocusTarget.Classification, item.Id);
     }
 
     private void CloseTextEditor()
@@ -242,6 +237,7 @@ public partial class PlayRecordingPanel
         _galleryItem = null;
         _galleryImage = null;
         _preferredGalleryImageId = null;
+        _detailCopySucceeded = false;
         _detailSuccess = null;
         _galleryError = false;
         _galleryLoading = false;
@@ -273,8 +269,9 @@ public partial class PlayRecordingPanel
     private Task HandleGalleryKeyAsync(DisplayTarget target, Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args)
     {
         if (args.Key != "Escape" || args.IsComposing) return Task.CompletedTask;
-        if (_detailRangeEdit is null) return CloseGalleryAsync(target);
-        HandleEscape(target, args, CloseDetailRangeEdit);
+        if (_editItem is not null) HandleEscape(target, args, CloseTextEditor);
+        else if (_detailRangeEdit is not null) HandleEscape(target, args, CloseDetailRangeEdit);
+        else return CloseGalleryAsync(target);
         return Task.CompletedTask;
     }
 

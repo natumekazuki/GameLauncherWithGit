@@ -72,13 +72,18 @@ public partial class PlayRecordingPanel
             });
     }
 
-    private Task EditTextAsync(DisplayTarget target, CaptureTextItem item) => ReadForDisplayedTargetAsync(target, async () =>
+    private Task EditTextAsync(DisplayTarget target, CaptureTextItem item, bool speaker) => ReadForDisplayedTargetAsync(target, async () =>
     {
+        if (ReferenceEquals(item, _editItem))
+        {
+            FocusAfterRender(speaker && !EditingNarration ? FocusTarget.Speaker : FocusTarget.Classification, item.Id);
+            return;
+        }
         await ReadAsync(target, "labels", gameId => Operations.GetLabelsAsync(gameId, target.Recording), labels =>
         {
             _detailRangeEdit = null;
             _labels = labels.ToArray();
-            BeginTextEdit(item);
+            BeginTextEdit(item, speaker);
         }, () => _actionError = new("分類の取得失敗", "分類を読み込めませんでした。本文を更新してください。"));
         if (ReferenceEquals(item, _editItem)) await LoadSpeakersAsync(target);
     });
@@ -94,12 +99,12 @@ public partial class PlayRecordingPanel
         await UseActionAsync(target, gameId => Operations.CorrectTextAsync(gameId, target.Recording, item,
             TextLabelChanged(item), _editLabel == 0 ? null : _editLabel,
             TextSpeakerChanged(item), EditingNarration ? null : Optional(_editSpeaker)));
-        CancelTextEdit();
+        CloseTextEditor();
         await LoadTextAsync();
         if (_state is not { } state || !IsWorkspaceCurrent(target)) return;
         var current = ForDisplay(state);
         await ReadAsync(current, "selected corrected text", gameId => Operations.GetItemAtAsync(gameId, current.Recording, item.StartPosition),
-            value => { _galleryItem = value; _detailSuccess = "本文を訂正しました"; },
+            value => _galleryItem = value,
             () => _actionError = new("本文の再読込失敗", "訂正は保存しました。本文を開き直してください。"));
     }, "訂正失敗");
 
@@ -139,6 +144,7 @@ public partial class PlayRecordingPanel
     {
         if (!IsDetailCurrent(target, key) || _galleryItem is not { } item) return;
         _detailSuccess = null;
+        _detailCopySucceeded = false;
         try { await Js.InvokeVoidAsync("playRecordingText.copy", item.Text); }
         catch (JSException)
         {
@@ -146,7 +152,7 @@ public partial class PlayRecordingPanel
                 _actionError = new("コピー失敗", "本文をコピーできませんでした。ブラウザーのクリップボード設定を確認してください。");
             return;
         }
-        if (IsDetailCurrent(target, key)) _detailSuccess = "本文をコピーしました";
+        _detailCopySucceeded = IsDetailCurrent(target, key);
     });
 
     private async Task LoadGalleryImageAsync(bool refreshList = true)
