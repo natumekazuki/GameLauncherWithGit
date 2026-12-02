@@ -25,25 +25,10 @@ public partial class Capture
     private bool? _focusCorrectionSpeaker;
     private ElementReference _detailHost, _correctionClassification;
     private CaptureSpeakerField? _correctionSpeaker;
-    private DetailRangeEdit? _detailRangeEdit;
-    private long? _restoreDetailRangeFocus;
-    private bool _focusDetailRange;
-    private ElementReference _detailRangeForm;
-    private const string DetailRangeFailureLabel = "区間の名前・タグを保存できませんでした";
-    private const string DetailLiveRangeFailureLabel = "本文からの区間開始失敗";
 
     /// <summary>確認操作のため、表示中だった添付・元の本文出現・作業対象を固定する。</summary>
     private sealed record DetailImageDeletion(DisplayedScope Scope, CaptureOccurrenceKey Occurrence,
         ScenarioScreenshotReference Attachment, string Preview);
-
-    /// <summary>Holds name and tags for one saved range without changing the selected occurrence.</summary>
-    private sealed class DetailRangeEdit(CaptureOccurrenceKey occurrence, CaptureRange range)
-    {
-        public CaptureOccurrenceKey Occurrence { get; } = occurrence;
-        public long RangeId { get; } = range.Id;
-        public string Name { get; set; } = range.Name;
-        public string[] Tags { get; set; } = range.Tags.ToArray();
-    }
 
     private ScreenshotSuccess? VisibleShot(ScreenshotStatus status) =>
         ViewingLiveRecord && status.LastSuccess is { } shot && shot.Target.CaptureGameId == _recordId &&
@@ -69,7 +54,7 @@ public partial class Capture
         await ShowDetailAsync(item, RowDetailId(row));
     }, failureLabel: "本文の取得失敗");
 
-    private static string RowDetailId(CaptureTextItem row) => $"capture-item-{row.Id}";
+    private static string RowDetailId(CaptureTextItem row) => $"capture-item-{row.Id}-{row.Start}";
 
     /// <summary>Replaces only the detail selection; the text query and position stay in the mounted feed.</summary>
     private async Task ShowDetailAsync(CaptureTextItem item, string? opener = null, string? preferredImageId = null)
@@ -81,9 +66,6 @@ public partial class Capture
         _detailKey = key;
         _detailOpener = opener;
         _detailCopySucceeded = false;
-        _detailRangeEdit = null;
-        _restoreDetailRangeFocus = null;
-        _focusDetailRange = false;
         _detailImageIndex = 0;
         _correctionOpen = _edit?.StartPosition == item.StartPosition;
         _focusDetail = true;
@@ -271,13 +253,9 @@ public partial class Capture
     /// <summary>Clears the detail pane when closed or retargeted, while leaving the feed mounted.</summary>
     private void ClearDetail()
     {
-        if (_errorLabel == DetailLiveRangeFailureLabel) _error = _errorLabel = null;
         _detailItem = null;
         _detailKey = null;
         _detailImages = null;
-        _detailRangeEdit = null;
-        _restoreDetailRangeFocus = null;
-        _focusDetailRange = false;
         _detailImageSource = _detailImageError = null;
         _detailImagesLoading = _focusDetail = _correctionOpen = false;
         _focusCorrectionSpeaker = null;
@@ -286,61 +264,9 @@ public partial class Capture
     private void HandleDetailKey(KeyboardEventArgs args)
     {
         if (args.Key != "Escape" || args.IsComposing || _busy) return;
-        // Close the innermost editor before dismissing the selected occurrence.
-        if (_detailRangeEdit is { } editor) CloseDetailRangeEdit(editor);
-        else if (_correctionOpen) DiscardCorrection();
+        if (_correctionOpen) DiscardCorrection();
         else if (_detailKey is { } key) CloseDetail(key);
     }
-
-    /// <summary>Matches the displayed occurrence span against saved ranges, including clipped text.</summary>
-    private IEnumerable<CaptureRange> DetailRanges(CaptureOccurrenceKey key, CaptureTextItem item) => _ranges.Where(range =>
-        range.CaptureGameId == key.RecordId && range.Start.CompareTo(item.EndPosition) < 0 &&
-        range.End.CompareTo(key.Position) > 0);
-
-    private static string DetailRangeButtonId(long rangeId) => $"capture-detail-range-{rangeId}";
-
-    /// <summary>Opens only the clicked range and keeps the preview and feed in place.</summary>
-    private void EditDetailRange(CaptureOccurrenceKey key, long rangeId)
-    {
-        if (_busy || !IsDetailCurrent(key) || _detailItem is not { } item) return;
-        if (_detailRangeEdit is { } open)
-        {
-            // Keep the expanded button as the toggle for that exact editor.
-            if (open.RangeId == rangeId) CloseDetailRangeEdit(open);
-            return;
-        }
-        if (DetailRanges(key, item).FirstOrDefault(range => range.Id == rangeId) is not { } range) return;
-        _error = _errorLabel = null;
-        _detailRangeEdit = new(key, range);
-        _focusDetailRange = true;
-    }
-
-    /// <summary>Discards the local edit and restores its opener, leaving the preview mounted.</summary>
-    private void CloseDetailRangeEdit(DetailRangeEdit edit)
-    {
-        if (!ReferenceEquals(edit, _detailRangeEdit)) return;
-        _detailRangeEdit = null;
-        _focusDetailRange = false;
-        _error = _errorLabel = null;
-        _restoreDetailRangeFocus = edit.RangeId;
-    }
-
-    /// <summary>Changes only the selected range's metadata through the existing record-scoped write.</summary>
-    private Task SaveDetailRangeAsync(DetailRangeEdit edit, PlayRecordingTarget target) => RunAsync(async () =>
-    {
-        if (!ReferenceEquals(edit, _detailRangeEdit) || !IsDetailCurrent(edit.Occurrence) || _detailItem is not { } item ||
-            !DetailRanges(edit.Occurrence, item).Any(range => range.Id == edit.RangeId))
-            throw ScopeChanged();
-
-        var expected = _displayedScope;
-        await WriteHistoryAsync(target, recordId => Store.UpdateCaptureRangeAsync(recordId, edit.RangeId, edit.Name, edit.Tags),
-            updatesRanges: true);
-        // Refresh only range metadata so the filtered page and selected image do not move.
-        var ranges = await Store.GetCaptureRangesAsync(edit.Occurrence.RecordId);
-        if (!await CanPublishAsync(expected) || !ReferenceEquals(edit, _detailRangeEdit) || !IsDetailCurrent(edit.Occurrence)) return;
-        _ranges = ranges;
-        CloseDetailRangeEdit(edit);
-    }, failureLabel: DetailRangeFailureLabel);
 
     /// <summary>Resumes the current item’s correction draft without replacing an unsaved draft for another line.</summary>
     private async Task EditDetail((CaptureOccurrenceKey Occurrence, bool Speaker) request)
@@ -398,17 +324,6 @@ public partial class Capture
             _focusCorrectionSpeaker = null;
             if (speaker && _correctionSpeaker is not null) await _correctionSpeaker.FocusInputAsync();
             else await _correctionClassification.FocusAsync();
-        }
-        if (_restoreDetailRangeFocus is { } rangeId && _detailKey is not null)
-        {
-            _restoreDetailRangeFocus = null;
-            await _module.InvokeVoidAsync("focusTextDetailOpener", DetailRangeButtonId(rangeId));
-        }
-        if (_focusDetailRange && _detailRangeEdit is not null)
-        {
-            // Reveal the newly opened inputs inside the scrolling detail, not by moving the feed.
-            _focusDetailRange = false;
-            await _detailRangeForm.FocusAsync();
         }
     }
 }

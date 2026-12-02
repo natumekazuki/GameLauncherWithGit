@@ -104,20 +104,34 @@ public sealed partial class SqliteGameLibraryStore
         return new(await CleanupUnreferencedScreenshotsCoreAsync(connection, candidates));
     }
 
-    public async Task UpdateCaptureRangeAsync(long profileId, long rangeId, string name, IReadOnlyCollection<string> tags)
+    public async Task UpdateCaptureRangeAsync(long profileId, long rangeId, string name, IReadOnlyCollection<string> tags,
+        CaptureRangeSelection? interval = null)
     {
         var normalizedTags = NormalizeCaptureTags(tags);
         name = name.Trim();
         if (name.Length == 0 || name.IndexOfAny(['\r', '\n']) >= 0) throw new ArgumentException("区間名を1行で入力してください。");
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
-        await using var transaction = connection.BeginTransaction();
+        await using var transaction = connection.BeginTransaction(deferred: false);
         await using var current = CaptureCommand(connection, transaction,
             "SELECT Name FROM CaptureRanges WHERE Id=$id AND CaptureGameId=$game", ("$id", rangeId), ("$game", profileId));
         if (await current.ExecuteScalarAsync() is not string currentName) throw new ArgumentException("このゲームの区間を選んでください。");
-        await using var command = CaptureCommand(connection, transaction,
-            "UPDATE CaptureRanges SET Name=$name WHERE Id=$id AND Name IS NOT $name", ("$name", name), ("$id", rangeId));
-        if (currentName != name) await command.ExecuteNonQueryAsync();
+        if (interval is not null)
+        {
+            if (interval.CaptureGameId != profileId) throw new ArgumentException("同じゲームの本文を選んでください。");
+            await ValidateCaptureRangeAsync(connection, transaction, profileId, interval.Start, interval.End, rangeId);
+        }
+        if (currentName != name || interval is not null)
+        {
+            await using var command = CaptureCommand(connection, transaction, """
+                UPDATE CaptureRanges SET Name=$name,
+                    StartSessionId=COALESCE($ss,StartSessionId), StartSequence=COALESCE($sq,StartSequence), StartOffset=COALESCE($so,StartOffset),
+                    EndSessionId=COALESCE($es,EndSessionId), EndSequence=COALESCE($eq,EndSequence), EndOffset=COALESCE($eo,EndOffset)
+                WHERE Id=$id
+                """, ("$name", name), ("$id", rangeId), ("$ss", interval?.Start.SessionId), ("$sq", interval?.Start.Sequence),
+                ("$so", interval?.Start.Offset), ("$es", interval?.End.SessionId), ("$eq", interval?.End.Sequence), ("$eo", interval?.End.Offset));
+            await command.ExecuteNonQueryAsync();
+        }
         await WriteCaptureTagsAsync(connection, transaction, profileId, rangeId, normalizedTags);
         await transaction.CommitAsync();
     }

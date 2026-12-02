@@ -1,0 +1,295 @@
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="scenario-range-feed" @ref="_feed" tabindex="-1" @onkeydown="CancelOnEscape">
+    @if (_edit is not null && !_frames.Any(frame => frame.Range?.Id == _edit.Range.Id))
+    {
+        <section class="scenario-range-frame" aria-label="@RangeName(_edit.Range)">
+            <strong>@RangeName(_edit.Range)</strong>
+            @Editor(_edit)
+        </section>
+    }
+    @foreach (var frame in _frames)
+    {
+        if (frame.Range is { } range)
+        {
+            var edit = _edit?.Range.Id == range.Id ? _edit : null;
+            <section class="scenario-range-frame" aria-label="@RangeName(range)" @key="range.Id">
+                <header class="scenario-range-frame-heading">
+                    <button type="button" class="scenario-range-frame-title scenario-focus" disabled="@Disabled"
+                            @onclick="() => ReadRange.InvokeAsync(range.Id)">@RangeName(range)</button>
+                    @if (range.Tags.Length > 0) { <small>@string.Join(" · ", range.Tags)</small> }
+                    @if (edit is null && CanEdit)
+                    {
+                        <button type="button" class="scenario-action scenario-range-edit-button" title="区間を編集"
+                                data-scenario-range-edit="@range.Id"
+                                aria-label="@($"{RangeName(range)}の区間を編集")" disabled="@(Disabled || _edit is not null)"
+                                @onclick="() => BeginEdit(range)"><CaptureIcon Name="Edit" /></button>
+                    }
+                </header>
+                @if (edit is not null)
+                {
+                    @Editor(edit)
+                    @Edge(true)
+                }
+                @foreach (var row in frame.Rows) { @RenderRow(row) }
+                @if (edit is not null) { @Edge(false) }
+            </section>
+        }
+        else
+        {
+            @foreach (var row in frame.Rows) { @RenderRow(row) }
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<CaptureTextItem> Items { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<CaptureRange> Ranges { get; set; } = [];
+    [Parameter, EditorRequired] public RenderFragment<Row> RowContent { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<CaptureRange, string> RangeName { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<RangeEdit, Task<bool>> Save { get; set; } = default!;
+    [Parameter] public Func<CaptureRange, Task<bool>>? Delete { get; set; }
+    [Parameter] public EventCallback<long> ReadRange { get; set; }
+    [Parameter] public IReadOnlyList<string> AvailableTags { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> SuggestedTags { get; set; } = [];
+    [Parameter] public string ModulePath { get; set; } = "./scenario-live-feed.js";
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool CanEdit { get; set; }
+    [Parameter] public bool Web { get; set; }
+
+    public sealed record Row(CaptureTextItem Source, CaptureTextItem Text)
+    {
+        public bool FirstSlice => Source.Start == Text.Start;
+    }
+
+    public sealed class RangeEdit(CaptureRange range)
+    {
+        public CaptureRange Range { get; } = range;
+        public string Name { get; set; } = range.Name;
+        public string[] Tags { get; set; } = range.Tags.ToArray();
+        public CapturePosition Start { get; set; } = range.Start;
+        public CapturePosition End { get; set; } = range.End;
+        public CaptureRangeSelection? Interval => Start != Range.Start || End != Range.End ? new(Range.CaptureGameId, Start, End) : null;
+    }
+
+    private sealed record Frame(CaptureRange? Range, List<Row> Rows);
+    private List<Frame> _frames = [];
+    private List<Row> _rows = [];
+    private RangeEdit? _edit;
+    private bool? _selectStart;
+    private bool _confirmDelete;
+    private string? _boundaryError;
+    private (long RangeId, string? Edge)? _focus;
+    private ElementReference _feed;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<CaptureRangeFeed>? _receiver;
+
+    protected override void OnParametersSet() => BuildFrames();
+
+    private void BuildFrames()
+    {
+        _frames = [];
+        _rows = [];
+        var ranges = Ranges.Select(range => _edit is { } edit && edit.Range.Id == range.Id
+            ? range with { Start = edit.Start, End = edit.End } : range).OrderBy(range => range.Start).ToArray();
+        var rangeIndex = 0;
+        foreach (var item in Items)
+        {
+            var cursor = item.Start;
+            while (rangeIndex < ranges.Length && ranges[rangeIndex].End.CompareTo(item.StartPosition) <= 0)
+                rangeIndex++;
+            for (var index = rangeIndex; index < ranges.Length && ranges[index].Start.CompareTo(item.EndPosition) < 0; index++)
+            {
+                var range = ranges[index];
+                var start = OffsetInItem(item, range.Start);
+                var end = OffsetInItem(item, range.End);
+                if (start > cursor) AddSlice(item, cursor, start, null);
+                var from = Math.Max(start, cursor);
+                if (end > from) AddSlice(item, from, end, range);
+                cursor = Math.Max(cursor, end);
+            }
+            if (cursor < item.Start + item.Length) AddSlice(item, cursor, item.Start + item.Length, null);
+        }
+    }
+
+    private static int OffsetInItem(CaptureTextItem item, CapturePosition position) =>
+        position.SessionId == item.SessionId && position.Sequence == item.Sequence
+            ? Math.Clamp(position.Offset, item.Start, item.Start + item.Length)
+            : position.CompareTo(item.StartPosition) < 0 ? item.Start : item.Start + item.Length;
+
+    private void AddSlice(CaptureTextItem item, int start, int end, CaptureRange? range)
+    {
+        var row = new Row(item, item with { Start = start, Length = end - start });
+        _rows.Add(row);
+        if (_frames.Count == 0 || _frames[^1].Range?.Id != range?.Id) _frames.Add(new(range, []));
+        _frames[^1].Rows.Add(row);
+    }
+
+    private RenderFragment RenderRow(Row row) => @<div class="scenario-range-row" @key="row.Text.StartPosition" data-scenario-range-row="@PositionKey(row.Text)">
+        <div class="scenario-range-row-content" inert="@(_selectStart is not null)">@RowContent(row)</div>
+        @if (_selectStart is { } start)
+        {
+            <button type="button" class="scenario-range-target scenario-focus" disabled="@Disabled"
+                    aria-label="@($"{(start ? "ここから" : "ここまで")}：{row.Text.Text}")"
+                    @onclick="() => MoveEdge(row, start, restoreFocus: true)"></button>
+        }
+    </div>;
+
+    private RenderFragment Edge(bool start) => @<button type="button" class="scenario-range-edge scenario-focus"
+        data-scenario-range-edge="@(start ? "start" : "end")" data-scenario-range-id="@_edit?.Range.Id"
+        aria-pressed="@(_selectStart == start ? "true" : "false")"
+        disabled="@(Disabled || _confirmDelete)" @onclick="() => _selectStart = _selectStart == start ? null : start"
+        @onkeydown="args => NudgeEdge(start, args)">
+        <CaptureIcon Name="@(start ? "Start" : "End")" />@(start ? "開始位置" : "終了位置")
+    </button>;
+
+    private RenderFragment Editor(RangeEdit edit) => @<div class="scenario-range-frame-edit">
+        @if (_confirmDelete)
+        {
+            <p>「@RangeName(edit.Range)」の区間だけを削除します。本文は残ります。</p>
+            <div class="scenario-range-frame-actions">
+                <button type="button" class="scenario-action" disabled="@Disabled" @onclick="() => _confirmDelete = false">取消</button>
+                <button type="button" class="scenario-action" disabled="@Disabled" @onclick="() => DeleteAsync(edit)">区間を削除</button>
+            </div>
+        }
+        else
+        {
+            <details class="scenario-range-frame-fields">
+                <summary class="scenario-focus">名前・タグ</summary>
+                <CaptureRangeFields @bind-Name="edit.Name" @bind-Tags="edit.Tags"
+                                    AvailableTags="AvailableTags" SuggestedTags="SuggestedTags" Disabled="Disabled" />
+            </details>
+            <div class="scenario-range-frame-actions">
+                <button type="button" class="scenario-action scenario-action--primary" disabled="@(Disabled || string.IsNullOrWhiteSpace(edit.Name))"
+                        @onclick="() => SaveAsync(edit)">保存</button>
+                <button type="button" class="scenario-action" disabled="@Disabled" @onclick="CancelEdit">取消</button>
+                @if (Delete is not null)
+                {
+                    <button type="button" class="scenario-action" disabled="@Disabled" @onclick="ConfirmDelete">区間を削除…</button>
+                }
+                @if (_boundaryError is { } error)
+                {
+                    <CaptureFailureDetails Label="境界を変更できません" Detail="@error" Web="Web" />
+                }
+            </div>
+        }
+    </div>;
+
+    private void BeginEdit(CaptureRange range)
+    {
+        var original = Ranges.Single(value => value.Id == range.Id);
+        _edit = new(original);
+        _focus = (range.Id, "start");
+    }
+
+    private void ConfirmDelete()
+    {
+        _selectStart = null;
+        _confirmDelete = true;
+    }
+
+    private void CancelEdit()
+    {
+        _focus = _edit is { } edit ? (edit.Range.Id, null) : null;
+        _edit = null;
+        _selectStart = null;
+        _boundaryError = null;
+        _confirmDelete = false;
+        BuildFrames();
+    }
+
+    private void CancelOnEscape(KeyboardEventArgs args)
+    {
+        if (Disabled || args.Key != "Escape" || args.IsComposing) return;
+        if (_selectStart is { } start && _edit is { } edit)
+        {
+            _selectStart = null;
+            _focus = (edit.Range.Id, start ? "start" : "end");
+        }
+        else if (_confirmDelete) _confirmDelete = false;
+        else if (_edit is not null) CancelEdit();
+    }
+
+    private void MoveEdge(Row row, bool start, bool restoreFocus = false)
+    {
+        if (Disabled || _edit is not { } edit) return;
+        var nextStart = start ? row.Text.StartPosition : edit.Start;
+        var nextEnd = start ? edit.End : row.Text.EndPosition;
+        if (nextStart.CompareTo(nextEnd) >= 0)
+        {
+            _boundaryError = "開始より後の終了位置を選んでください。";
+            return;
+        }
+        var conflict = Ranges.FirstOrDefault(range => range.Id != edit.Range.Id && range.Intersects(nextStart, nextEnd));
+        if (conflict is not null)
+        {
+            _boundaryError = $"登録済みの区間「{RangeName(conflict)}」と重なります。";
+            return;
+        }
+        edit.Start = nextStart;
+        edit.End = nextEnd;
+        _selectStart = null;
+        _boundaryError = null;
+        if (restoreFocus) _focus = (edit.Range.Id, start ? "start" : "end");
+        BuildFrames();
+    }
+
+    private void NudgeEdge(bool start, KeyboardEventArgs args)
+    {
+        if (_edit is not { } edit || args.Key is not ("ArrowUp" or "ArrowDown")) return;
+        var index = start
+            ? _rows.FindIndex(row => row.Text.EndPosition.CompareTo(edit.Start) > 0)
+            : _rows.FindLastIndex(row => row.Text.StartPosition.CompareTo(edit.End) < 0);
+        var next = index + (args.Key == "ArrowUp" ? -1 : 1);
+        if (index >= 0 && next >= 0 && next < _rows.Count) MoveEdge(_rows[next], start);
+    }
+
+    private static string PositionKey(CaptureTextItem item) => $"{item.SessionId}:{item.Sequence}:{item.Start}";
+
+    [JSInvokable]
+    public Task DropRangeEdge(string rangeId, string position, bool start) => InvokeAsync(() =>
+    {
+        if (_edit?.Range.Id.ToString() != rangeId || _rows.FirstOrDefault(row => PositionKey(row.Text) == position) is not { } target) return;
+        MoveEdge(target, start);
+        StateHasChanged();
+    });
+
+    private async Task SaveAsync(RangeEdit edit)
+    {
+        if (await Save(edit)) CancelEdit();
+    }
+
+    private async Task DeleteAsync(RangeEdit edit)
+    {
+        if (Delete is not null && await Delete(edit.Range)) CancelEdit();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", ModulePath);
+            _receiver = DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("watchRangeEdges", _feed, _receiver);
+        }
+        if (_focus is not { } focus || _module is null) return;
+        _focus = null;
+        await _module.InvokeVoidAsync("focusRangeControl", _feed, focus.RangeId.ToString(), focus.Edge);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_module is not null)
+        {
+            try
+            {
+                await _module.InvokeVoidAsync("unwatchRangeEdges", _feed);
+                await _module.DisposeAsync();
+            }
+            catch (JSDisconnectedException) { }
+        }
+        _receiver?.Dispose();
+    }
+}

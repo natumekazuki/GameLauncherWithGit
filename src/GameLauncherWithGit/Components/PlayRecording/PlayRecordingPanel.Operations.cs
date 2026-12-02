@@ -323,8 +323,18 @@ public partial class PlayRecordingPanel
             await LoadSpeakersAsync(ForDisplay(displayed));
         if (!IsWorkspaceCurrent(target) || _rangesError || _ranges is not { } saved) return;
 
-        if (_unregisteredOnly && (recovering || previous is null ||
-            !previous.Select(range => range.Id).SequenceEqual(saved.Select(range => range.Id))))
+        var oldBounds = previous?.Where(range => _unregisteredOnly || range.Id == _textRangeId)
+            .Select(range => (range.Id, range.Start, range.End));
+        var newBounds = saved.Where(range => _unregisteredOnly || range.Id == _textRangeId)
+            .Select(range => (range.Id, range.Start, range.End));
+        if (previous is not null)
+        {
+            foreach (var range in previous)
+                if (saved.FirstOrDefault(current => current.Id == range.Id)?.Start != range.Start)
+                    _rangeStartLabels.Remove(range.Id);
+        }
+        if ((_unregisteredOnly || _textRangeId is not null) &&
+            (recovering || oldBounds is null || !oldBounds.SequenceEqual(newBounds)))
         {
             // 最初のページだけ、以前は区間内だった末尾の本文を古い上限で除外しない。
             // 過去ページで使っているカーソルは保持し、最新への移動も要求しない。
@@ -367,16 +377,19 @@ public partial class PlayRecordingPanel
         if (IsWorkspaceCurrent(target)) FocusAfterRender(FocusTarget.RangeStatus);
     }, "区間開始失敗");
 
-    private Task StartRangeFromDetailAsync(DisplayTarget target, CaptureOccurrenceKey key, CaptureTextItem item) =>
+    private Task StartRangeFromRowAsync(DisplayTarget target, CaptureTextItem item) =>
         RunMutationAsync(target, async () =>
         {
-            _detailSuccess = null;
             if (_rangeDraft is not null)
                 throw new CaptureRangeConflictException("区間草稿を保存または取り消してください。");
             await UseActionAsync(target, gameId => Operations.StartRangeAsync(gameId, target.Recording, item));
             await RefreshStatusAsync(loadPane: false);
-            if (IsDetailCurrent(target, key)) _detailSuccess = "この本文から区間を開始しました。";
-        }, "区間開始失敗", isStillRelevant: () => IsDetailCurrent(target, key) && _galleryItem?.Id == item.Id);
+            if (IsWorkspaceCurrent(target))
+            {
+                ClearRangePick();
+                FocusAfterRender(FocusTarget.RangeStatus);
+            }
+        }, "区間開始失敗");
 
     private Task EndRangeAsync(DisplayTarget target) => RunMutationAsync(target, async () =>
     {
