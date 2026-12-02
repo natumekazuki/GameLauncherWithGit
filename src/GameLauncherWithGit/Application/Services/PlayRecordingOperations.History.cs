@@ -152,15 +152,6 @@ public sealed partial class PlayRecordingOperations
             throw new InvalidOperationException("記録が更新されました。経路を読み込み直してください。");
         });
 
-    /// <summary>Projects the scope-checked snapshot for the recording UI only; the material contract is unchanged.</summary>
-    internal Task<(ScenarioRangeFlowGraph Graph, bool MatchingComplete)> GetRangeFlowAsync(
-        string gameId, PlayRecordingTarget expected) => ForGameAsync(gameId, expected, async () =>
-    {
-        var reader = Material ?? throw new InvalidOperationException("記録経路を読み込めません。");
-        var snapshot = await reader.GetScenarioMaterialAsync(expected.HistoryRoot, new());
-        return (await Task.Run(() => ScenarioRangeFlowProjector.Build(snapshot)), snapshot.MatchingComplete);
-    });
-
     public Task<ScenarioSceneFlowSnapshot> GetSceneFlowAsync(string gameId, PlayRecordingTarget expected) =>
         ForGameAsync(gameId, expected, () => Scenes.GetScenarioSceneFlowAsync(expected.ProfileId));
 

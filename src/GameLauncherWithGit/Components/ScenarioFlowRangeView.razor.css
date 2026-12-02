@@ -1,0 +1,42 @@
+.flow-reader {
+    position: fixed;
+    inset: 0;
+    box-sizing: border-box;
+    inline-size: min(60rem, calc(100% - 1.5rem));
+    max-inline-size: none;
+    max-block-size: none;
+    block-size: calc(100dvh - 3rem);
+    padding: 0;
+    border: 1px solid var(--scenario-border);
+    border-radius: .65rem;
+    background: var(--scenario-background);
+    color: var(--scenario-text);
+}
+
+.flow-reader[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.flow-reader::backdrop { background: rgb(0 0 0 / 65%); }
+.flow-reader-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: .75rem;
+    padding: .75rem clamp(.8rem, 3vw, 1.5rem);
+    border-block-end: 1px solid var(--scenario-border);
+}
+.flow-reader-header h2 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
+.flow-reader-scroll { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.flow-reader-scroll:focus-visible { outline-offset: calc(-1 * var(--scenario-focus-offset)); }
+.flow-reader-content { max-inline-size: 75ch; margin-inline: auto; padding: .25rem clamp(.85rem, 4vw, 2rem) 2rem; }
+.flow-reader-row { padding-block: 1rem; border-block-end: 1px solid var(--scenario-border); }
+.flow-reader-row p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.flow-reader-speaker { display: block; margin-block-end: .2rem; color: var(--scenario-muted); font-size: .875rem; }
+.flow-reader-attachment { display: grid; justify-items: start; gap: .5rem; margin-block-start: .55rem; }
+.flow-reader-image { max-inline-size: 100%; padding: 0; border: 0; background: none; cursor: zoom-out; }
+.flow-reader-image img { display: block; max-inline-size: 100%; block-size: auto; }
+.flow-reader-error, .flow-reader-empty { margin-block: 1rem; color: var(--scenario-muted); overflow-wrap: anywhere; }
+.flow-reader-error details { margin-block-end: .5rem; }
+.flow-reader-end { block-size: 1px; }
+
+@media (max-width: 36rem) {
+    .flow-reader { inline-size: calc(100% - .75rem); block-size: calc(100dvh - .75rem); }
+}

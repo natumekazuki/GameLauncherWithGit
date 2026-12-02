@@ -1,0 +1,191 @@
+@using GameLauncherWithGit.Application.Services
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<dialog class="flow-reader" aria-labelledby="@_titleId" @ref="_dialog">
+    <header class="flow-reader-header">
+        <h2 id="@_titleId">@Node.Name</h2>
+        <button type="button" class="scenario-action" aria-label="閉じる" @onclick="CloseAsync" autofocus>
+            <CaptureIcon Name="Close" />
+        </button>
+    </header>
+    <div class="flow-reader-scroll scenario-focus" role="region" aria-label="区間の本文" tabindex="0" @ref="_scroll">
+        <div class="flow-reader-content">
+            @foreach (var row in _rows)
+            {
+                <article class="flow-reader-row" @key="row.Item.StartPosition">
+                    @if (row.Item.Speaker is { Length: > 0 } speaker)
+                    {
+                        <strong class="flow-reader-speaker">@speaker</strong>
+                    }
+                    <p>@row.Item.Text</p>
+                    @for (var i = 0; i < row.Images.Count; i++)
+                    {
+                        var image = row.Images[i];
+                        <div class="flow-reader-attachment">
+                            <button id="@image.Anchor" type="button" class="scenario-action" aria-expanded="@(image.Open ? "true" : "false")"
+                                    @onclick="() => ToggleImageAsync(row, image)">
+                                <CaptureIcon Name="Image" />画像 @(i + 1)
+                            </button>
+                            @if (image.Open && image.Source is { } source)
+                            {
+                                <button type="button" class="flow-reader-image" aria-label="画像を閉じる" @onclick="() => ToggleImageAsync(row, image)">
+                                    <img src="@source" alt="記録画像" />
+                                </button>
+                            }
+                            @if (image.Loading)
+                            {
+                                <span class="scenario-spinner" role="status" aria-label="画像を読み込み中"></span>
+                            }
+                            @if (image.Error is { } imageError)
+                            {
+                                <details class="flow-reader-error"><summary>画像の取得失敗</summary>@imageError</details>
+                            }
+                        </div>
+                    }
+                </article>
+            }
+            @if (_error is { } error)
+            {
+                <div class="flow-reader-error">
+                    <details><summary>本文の取得失敗</summary>@error</details>
+                    <button type="button" class="scenario-action" @onclick="LoadMoreAsync">再試行</button>
+                </div>
+            }
+            else if (_loading)
+            {
+                <span class="scenario-spinner" role="status" aria-label="本文を読み込み中"></span>
+            }
+            else if (!_hasMore && _rows.Count == 0)
+            {
+                <p class="flow-reader-empty">本文なし</p>
+            }
+            @if (_hasMore && !_loading && _error is null)
+            {
+                <div @key="_rows.Count" class="flow-reader-end" @ref="_end"></div>
+            }
+        </div>
+    </div>
+</dialog>
+
+@code {
+    [Parameter, EditorRequired] public ScenarioRangeFlowNode Node { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<ScenarioRangeFlowNode, int, Task<ScenarioFlowRangePage>> LoadPage { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<CaptureEventKey, string, Task<byte[]>> ReadImage { get; set; } = default!;
+    [Parameter, EditorRequired] public EventCallback Close { get; set; }
+    [Parameter, EditorRequired] public string ModulePath { get; set; } = "";
+
+    private sealed record ReaderRow(CaptureTextItem Item, CaptureEventKey Event, IReadOnlyList<ReaderImage> Images);
+    private sealed class ReaderImage(ScenarioScreenshotReference reference)
+    {
+        public string Anchor { get; } = $"flow-image-{Guid.NewGuid():N}";
+        public ScenarioScreenshotReference Reference { get; } = reference;
+        public string? Source, Error;
+        public bool Open, Loading;
+    }
+
+    private readonly string _titleId = $"flow-reader-{Guid.NewGuid():N}";
+    private readonly List<ReaderRow> _rows = [];
+    private readonly HashSet<CaptureEventKey> _displayedAttachments = [];
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<ScenarioFlowRangeView>? _receiver;
+    private ElementReference _dialog, _scroll, _end;
+    private bool _hasMore = true, _loading, _closing;
+    private string? _error;
+
+    protected override Task OnInitializedAsync() => LoadMoreAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", ModulePath);
+            if (_closing) return;
+            _receiver = DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("openReader", _dialog, _receiver);
+        }
+        if (!_closing && _module is not null && _hasMore && !_loading && _error is null)
+            await _module.InvokeVoidAsync("observeEnd", _scroll, _end, _receiver);
+    }
+
+    [JSInvokable]
+    public Task ReadNextAsync() => InvokeAsync(async () =>
+    {
+        var read = LoadMoreAsync();
+        StateHasChanged();
+        await read;
+        if (!_closing) StateHasChanged();
+    });
+
+    private async Task LoadMoreAsync()
+    {
+        if (_closing || _loading || !_hasMore) return;
+        _loading = true;
+        _error = null;
+        try
+        {
+            var page = await LoadPage(Node, _rows.Count);
+            if (_closing) return;
+            var attached = page.Attachments.ToDictionary(metadata => metadata.Event, metadata => metadata.Images);
+            foreach (var item in page.Items)
+            {
+                var key = new CaptureEventKey(item.SessionId, item.Sequence);
+                var images = _displayedAttachments.Add(key) && attached.TryGetValue(key, out var matches)
+                    ? matches.Select(image => new ReaderImage(image)).ToArray() : [];
+                _rows.Add(new(item, key, images));
+            }
+            _hasMore = page.HasMore;
+        }
+        catch (Exception ex) when (!_closing) { _error = ex.Message; }
+        catch (Exception) when (_closing) { }
+        finally { _loading = false; }
+    }
+
+    private async Task ToggleImageAsync(ReaderRow row, ReaderImage image)
+    {
+        if (image.Open)
+        {
+            image.Open = false;
+            await _module!.InvokeVoidAsync("returnToText", image.Anchor);
+            return;
+        }
+        image.Open = true;
+        image.Error = null;
+        if (image.Source is not null || image.Loading) return;
+        image.Loading = true;
+        try
+        {
+            var png = await ReadImage(row.Event, image.Reference.ImageId);
+            if (!_closing) image.Source = $"data:image/png;base64,{Convert.ToBase64String(png)}";
+        }
+        catch (Exception ex)
+        {
+            image.Open = false;
+            if (!_closing) image.Error = ex.Message;
+        }
+        finally { image.Loading = false; }
+    }
+
+    [JSInvokable]
+    public Task CloseAsync() => InvokeAsync(async () =>
+    {
+        _closing = true;
+        if (_module is not null) await _module.InvokeVoidAsync("closeReader", _dialog, _scroll);
+        await Close.InvokeAsync();
+    });
+
+    public async ValueTask DisposeAsync()
+    {
+        _closing = true;
+        if (_module is not null)
+        {
+            try
+            {
+                await _module.InvokeVoidAsync("closeReader", _dialog, _scroll);
+                await _module.DisposeAsync();
+            }
+            catch (JSDisconnectedException) { }
+        }
+        _receiver?.Dispose();
+    }
+}
