@@ -19,7 +19,7 @@ public partial class PlayRecordingPanel
     private RangeReadingAnchor? _restoreRangeReadingAnchor;
     private string _textSearchInput = "", _speakerSearchInput = "";
     private string? _textSearch, _speakerSearch;
-    private string CompactTextToolsLabel => (_textSearch is not null || _speakerSearch is not null, _unregisteredOnly) switch
+    private string TextToolsLabel => (_textSearch is not null || _speakerSearch is not null, _unregisteredOnly) switch
     {
         (true, true) => "検索中・未登録",
         (true, false) => "検索適用中",
@@ -82,7 +82,7 @@ public partial class PlayRecordingPanel
 
     private Task OpenRangeAsync(DisplayTarget target, long rangeId) => ReadForDisplayedTargetAsync(target, async () =>
     {
-        await CloseCompactTextToolsAsync();
+        await CloseTextToolsAsync();
         await OpenTextViewAsync(rangeId);
         _savedRangesOpen = false;
         FreezeTextPage();
@@ -92,11 +92,12 @@ public partial class PlayRecordingPanel
     /// <summary>選択した本文出現を変えず、明示操作で未絞り込みの最新ページへ移動する。</summary>
     private Task JumpToLatestAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
     {
-        await CloseCompactTextToolsAsync();
+        await CloseTextToolsAsync();
         ResetLiveTextQuery();
         await LoadTextAsync();
         if (!IsWorkspaceCurrent(target)) return;
         _scrollToLatest = true;
+        FocusAfterRender(FocusTarget.Text);
     });
 
     /// <summary>次の本文保存まで、明示的にページを移動するときのカーソルを固定する。</summary>
@@ -129,16 +130,17 @@ public partial class PlayRecordingPanel
     /// <summary>Applies a new search without replacing the recording target or creating another view.</summary>
     private Task SearchTextsAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
     {
-        await CloseCompactTextToolsAsync();
+        await CloseTextToolsAsync();
         _textSearch = Optional(_textSearchInput);
         _speakerSearch = Optional(_speakerSearchInput);
         await OpenTextViewAsync(_textRangeId, _unregisteredOnly);
         FreezeTextPage();
+        FocusAfterRender(FocusTarget.Text);
     });
 
     private Task ToggleUnregisteredAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
     {
-        await CloseCompactTextToolsAsync();
+        await CloseTextToolsAsync();
         await OpenTextViewAsync(null, unregisteredOnly: !_unregisteredOnly);
         FreezeTextPage();
         FocusAfterRender(FocusTarget.Text);
@@ -174,29 +176,20 @@ public partial class PlayRecordingPanel
         CloseTextEditor();
         var before = _livePageRevision;
         await LoadTextAsync();
-        if (_compactLayout && before == _livePageRevision) _restoreReadingPosition = 0;
+        if (before == _livePageRevision) _restoreReadingPosition = 0;
     });
 
     private async Task ToggleRangePickAsync(DisplayTarget target)
     {
         if (ControlsDisabled || !IsWorkspaceCurrent(target)) return;
-        ToggleRangePick();
-        if (_compactLayout)
-        {
-            await CloseCompactTextToolsAsync();
-            FocusAfterRender(FocusTarget.Text);
-        }
-    }
-
-    private void ToggleRangePick()
-    {
-        if (ControlsDisabled) return;
         if (_pickingRange) ClearRangePick();
         else
         {
             _pickingRange = true;
             CloseTextEditor();
         }
+        await CloseTextToolsAsync();
+        FocusAfterRender(_pickingRange ? FocusTarget.Text : FocusTarget.Ranges);
     }
 
     private void PickRangeEdge(CaptureTextItem item, bool start)
@@ -243,21 +236,13 @@ public partial class PlayRecordingPanel
     private Task OpenDetailAsync(DisplayTarget target, CaptureTextItem item) =>
         ReadForDisplayedTargetAsync(target, () => OpenResolvedTextAsync(target, item.StartPosition));
 
-    private void ReturnFromGallery()
-    {
-        if (_galleryItem is { } item) FocusAfterRender(FocusTarget.GalleryButton, item.Id);
-        CloseTextEditor();
-        CloseGallery();
-    }
-
-    /// <summary>狭幅の全画面詳細から現在の最新ページへ戻る。</summary>
     private Task CloseGalleryAsync(DisplayTarget target)
     {
         if (ControlsDisabled || !IsWorkspaceCurrent(target)) return Task.CompletedTask;
-        ReturnFromGallery();
-        if (!_compactLayout) return Task.CompletedTask;
-        FocusAfterRender(FocusTarget.Text);
-        return JumpToLatestAsync(target);
+        if (!_compactLayout && _galleryItem is { } item) FocusAfterRender(FocusTarget.GalleryButton, item.Id);
+        CloseTextEditor();
+        CloseGallery();
+        return _compactLayout ? JumpToLatestAsync(target) : Task.CompletedTask;
     }
 
     private Task HandleGalleryKeyAsync(DisplayTarget target, Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args)

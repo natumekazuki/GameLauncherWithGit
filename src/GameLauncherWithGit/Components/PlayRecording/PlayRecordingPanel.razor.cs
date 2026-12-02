@@ -18,8 +18,7 @@ public partial class PlayRecordingPanel
     private CaptureSpeakerField? _editSpeakerField;
     private (FocusTarget Target, long ItemId)? _nextFocus;
     private ElementReference _finishImpact, _finishButton, _rangeStatus, _rangeDraftButton, _rangeEditorHeading,
-        _startRangeButton, _pickRangeButton, _rangesTab, _editClassification, _galleryHeading, _screenshotButton;
-    private ScenarioRecordingBar? _recordingBar;
+        _startRangeButton, _editClassification, _galleryHeading, _screenshotButton;
     private sealed class RowButtons { public ElementReference Open; }
     private readonly Dictionary<long, RowButtons> _rowButtons = [];
 
@@ -82,17 +81,6 @@ public partial class PlayRecordingPanel
         if (_nextFocus is not { } request || _busy) return;
         _nextFocus = null;
         if (ControlsDisabled || _disposed) return;
-        if (request.Target is FocusTarget.Pause or FocusTarget.Resume)
-        {
-            try
-            {
-                if (_compactLayout) await _finishButton.FocusAsync(preventScroll: true);
-                else if (_recordingBar is not null) await _recordingBar.FocusPauseAsync();
-            }
-            catch (JSDisconnectedException) { }
-            return;
-        }
-
         if (request.Target == FocusTarget.Speaker && _pane == Pane.Text && _editItem?.Id == request.ItemId && _editSpeakerField is not null)
         {
             try { await _editSpeakerField.FocusInputAsync(); }
@@ -106,27 +94,25 @@ public partial class PlayRecordingPanel
         var destination = request.Target switch
         {
             FocusTarget.FinishImpact when _finishConfirmation is not null && _state?.CanFinish == true => _finishImpact,
-            FocusTarget.FinishButton when _finishConfirmation is null && _state?.CanFinish == true => _finishButton,
+            FocusTarget.FinishButton or FocusTarget.Pause or FocusTarget.Resume when _finishConfirmation is null && _state?.CanFinish == true => _finishButton,
             FocusTarget.Screenshot when _state?.CanTakeScreenshot == true => _screenshotButton,
             FocusTarget.RangeStatus when _state is { RangeStart: not null, PendingRange: null } => _rangeStatus,
             FocusTarget.RangeStart when _state is { Recording: true, Paused: false, CanStartRange: true } && _rangeDraft is null => _startRangeButton,
             FocusTarget.RangeDraft when _rangeDraft is { Open: false } => _rangeDraftButton,
             FocusTarget.RangeEditor when _rangeDraft is { Open: true } => _rangeEditorHeading,
-            FocusTarget.RangePicker when textVisible && _compactLayout => _textScroller,
-            FocusTarget.RangePicker when textVisible && !_textError && _textItems is { Count: > 0 } && !HasTextRange => _pickRangeButton,
-            FocusTarget.Ranges when textVisible && _compactLayout => _textToolsButton,
-            FocusTarget.Ranges when textVisible => _rangesTab,
+            FocusTarget.RangePicker when textVisible => _textScroller,
+            FocusTarget.Ranges when textVisible => _textToolsButton,
             FocusTarget.Ranges when _pane == Pane.Text && _galleryItem is not null => _galleryHeading,
             FocusTarget.Classification when _pane == Pane.Text && _editItem?.Id == request.ItemId => _editClassification,
             FocusTarget.EditButton or FocusTarget.PathRow when rowVisible && !HasTextRange && _editItem?.Id != request.ItemId && row is not null => row.Open,
             FocusTarget.Gallery when _pane == Pane.Text && _galleryItem is not null => _galleryHeading,
-            FocusTarget.GalleryButton when rowVisible && _editItem?.Id != request.ItemId && row is not null => row.Open,
+            FocusTarget.GalleryButton when rowVisible && row is not null => row.Open,
             FocusTarget.EditButton or FocusTarget.GalleryButton or FocusTarget.Text when textVisible => _textScroller,
             _ => default
         };
         if (destination.Id is not null)
         {
-            try { await destination.FocusAsync(preventScroll: request.Target is FocusTarget.Screenshot or FocusTarget.PathRow or FocusTarget.FinishButton or FocusTarget.GalleryButton); }
+            try { await destination.FocusAsync(preventScroll: request.Target is FocusTarget.Screenshot or FocusTarget.PathRow or FocusTarget.FinishButton or FocusTarget.Pause or FocusTarget.Resume or FocusTarget.GalleryButton or FocusTarget.Text); }
             catch (JSDisconnectedException) { }
         }
     }
@@ -136,15 +122,11 @@ public partial class PlayRecordingPanel
     public Task SetCompactLayout(bool compact) => InvokeAsync(() =>
     {
         if (_disposed || _compactLayout == compact) return;
-        // 幅変更で閉じている補助ポップオーバーが、広幅の開いたパネルにならないようにする。
-        if (!compact) _savedRangesOpen = false;
         _compactLayout = compact;
         StateHasChanged();
     });
 
-    private ValueTask CloseCompactTextToolsAsync() => _compactLayout
-        ? Js.InvokeVoidAsync("playRecordingText.closeTextTools")
-        : ValueTask.CompletedTask;
+    private ValueTask CloseTextToolsAsync() => Js.InvokeVoidAsync("playRecordingText.closeTextTools");
 
     private void FocusAfterRender(FocusTarget target, long itemId = 0)
     {
@@ -298,6 +280,7 @@ public partial class PlayRecordingPanel
         // Keep the text surface mounted, and stop updates while the flow is in use.
         if (_pane == Pane.Text)
         {
+            await CloseTextToolsAsync();
             await RememberReadingPositionAsync(target);
         }
         if (!IsWorkspaceCurrent(target)) return;
