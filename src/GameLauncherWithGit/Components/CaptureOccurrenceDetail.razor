@@ -1,34 +1,45 @@
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.JSInterop
+
 <section class="capture-occurrence-detail" aria-label="本文の詳細">
     @{ var key = new CaptureOccurrenceKey(RecordId, Item.StartPosition); }
     <header class="capture-occurrence-heading">
-        <h3>本文の詳細</h3>
+        <time datetime="@Item.ReceivedAt.ToString("O")">@Item.ReceivedAt.ToLocalTime().ToString("M/d HH:mm:ss")</time>
+        @if (Copy.HasDelegate)
+        {
+            <button type="button" class="scenario-action capture-occurrence-icon" title="本文をコピー" aria-label="本文をコピー"
+                    disabled="@Disabled" @onclick="() => Copy.InvokeAsync(key)"><CaptureIcon Name="Copy" /></button>
+        }
         @if (Close.HasDelegate)
         {
-            <button type="button" class="scenario-action" disabled="@Disabled" @onclick="() => Close.InvokeAsync(key)">閉じる</button>
+            <button type="button" class="scenario-action capture-occurrence-icon" title="閉じる" aria-label="閉じる"
+                    disabled="@Disabled" @onclick="() => Close.InvokeAsync(key)"><CaptureIcon Name="Close" /></button>
         }
     </header>
-    @if (!string.IsNullOrWhiteSpace(Item.Speaker))
-    {
-        <strong class="capture-occurrence-speaker">@Item.Speaker</strong>
-    }
+    <div class="capture-occurrence-meta">
+        @if (Item.Kind != CaptureKind.Narration)
+        {
+            <button type="button" class="scenario-action capture-occurrence-speaker" @ref="_speakerButton"
+                    title="話者を編集" aria-label="@($"{Speaker}：話者を編集")" aria-expanded="@(Editing ? "true" : "false")"
+                    disabled="@Disabled" @onclick="() => OpenEditAsync(key, speaker: true)">@Speaker <CaptureIcon Name="Edit" /></button>
+        }
+        <button type="button" class="scenario-action" @ref="_classificationButton"
+                title="分類を編集" aria-label="@($"{Classification}：分類を編集")" aria-expanded="@(Editing ? "true" : "false")"
+                disabled="@Disabled" @onclick="() => OpenEditAsync(key, speaker: false)">@Classification <CaptureIcon Name="Edit" /></button>
+    </div>
+    @if (Editing) { @Correction }
     <p class="capture-occurrence-text">@Item.Text</p>
     <CaptureOccurrenceImages Occurrence="key" ImageCount="ImageCount" ImageIndex="ImageIndex" ImageSource="@ImageSource"
                              ImagesLoading="ImagesLoading" ImageError="@ImageError" Disabled="Disabled"
                              RetryImages="RetryImages" MoveImage="MoveImage" ImageDecodeFailed="ImageDecodeFailed" Actions="ImageActions" />
-    @if (Edit.HasDelegate || Copy.HasDelegate)
+    @Status
+    @if (ChildContent is not null)
     {
-        <div class="capture-occurrence-actions">
-            @if (Edit.HasDelegate)
-            {
-                <button type="button" class="scenario-action" disabled="@Disabled" @onclick="() => Edit.InvokeAsync(key)">話者・分類を訂正</button>
-            }
-            @if (Copy.HasDelegate)
-            {
-                <button type="button" class="scenario-action" disabled="@Disabled" @onclick="() => Copy.InvokeAsync(key)">本文をコピー</button>
-            }
-        </div>
+        <details class="capture-occurrence-secondary">
+            <summary class="scenario-focus">その他</summary>
+            @ChildContent
+        </details>
     }
-    @ChildContent
 </section>
 
 @code {
@@ -44,16 +55,39 @@
     [Parameter] public string? ImageError { get; set; }
     [Parameter] public bool Disabled { get; set; }
 
-    /// <summary>Optional host editor and existing range actions, anchored to the displayed item.</summary>
+    [Parameter] public bool Editing { get; set; }
+    [Parameter] public RenderFragment? Correction { get; set; }
+    [Parameter] public RenderFragment? Status { get; set; }
     [Parameter] public RenderFragment? ChildContent { get; set; }
     /// <summary>表示中の画像に対して、呼び出し側が必要に応じて追加する操作。</summary>
     [Parameter] public RenderFragment? ImageActions { get; set; }
 
     /// <summary>Requests closing the view without modifying its item or discarding any host draft.</summary>
     [Parameter] public EventCallback<CaptureOccurrenceKey> Close { get; set; }
-    [Parameter] public EventCallback<CaptureOccurrenceKey> Edit { get; set; }
+    [Parameter] public EventCallback<(CaptureOccurrenceKey Occurrence, bool Speaker)> Edit { get; set; }
     [Parameter] public EventCallback<CaptureOccurrenceKey> Copy { get; set; }
     [Parameter] public EventCallback<CaptureOccurrenceKey> RetryImages { get; set; }
     [Parameter] public EventCallback<(CaptureOccurrenceKey Occurrence, int Direction)> MoveImage { get; set; }
     [Parameter] public EventCallback<(CaptureOccurrenceKey Occurrence, string Source)> ImageDecodeFailed { get; set; }
+
+    private ElementReference _speakerButton, _classificationButton;
+    private bool _editing, _speakerOpener;
+    private string Speaker => string.IsNullOrWhiteSpace(Item.Speaker) ? "話者未確定" : Item.Speaker;
+    private string Classification => Item.LabelName ?? "未判定";
+
+    private Task OpenEditAsync(CaptureOccurrenceKey key, bool speaker)
+    {
+        _speakerOpener = speaker;
+        return Edit.InvokeAsync((key, speaker));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Editing) _editing = true;
+        if (Editing || Disabled || !_editing) return;
+        _editing = false;
+        var opener = _speakerOpener && Item.Kind != CaptureKind.Narration ? _speakerButton : _classificationButton;
+        try { await opener.FocusAsync(preventScroll: true); }
+        catch (JSDisconnectedException) { }
+    }
 }

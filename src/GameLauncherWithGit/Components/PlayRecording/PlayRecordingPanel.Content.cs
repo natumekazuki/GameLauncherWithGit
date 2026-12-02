@@ -214,18 +214,12 @@ public partial class PlayRecordingPanel
         _first = _last = null;
     }
 
-    private void BeginTextEdit(CaptureTextItem item)
+    private void BeginTextEdit(CaptureTextItem item, bool speaker)
     {
         _editItem = item;
         _editLabel = item.LabelId ?? 0;
         _editSpeaker = item.Speaker ?? "";
-        FocusAfterRender(FocusTarget.Classification, item.Id);
-    }
-
-    private void CancelTextEdit()
-    {
-        if (_editItem is not null) FocusAfterRender(FocusTarget.Gallery);
-        CloseTextEditor();
+        FocusAfterRender(speaker ? FocusTarget.Speaker : FocusTarget.Classification, item.Id);
     }
 
     private void CloseTextEditor()
@@ -273,8 +267,9 @@ public partial class PlayRecordingPanel
     private Task HandleGalleryKeyAsync(DisplayTarget target, Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args)
     {
         if (args.Key != "Escape" || args.IsComposing) return Task.CompletedTask;
-        if (_detailRangeEdit is null) return CloseGalleryAsync(target);
-        HandleEscape(target, args, CloseDetailRangeEdit);
+        if (_editItem is not null) HandleEscape(target, args, CloseTextEditor);
+        else if (_detailRangeEdit is not null) HandleEscape(target, args, CloseDetailRangeEdit);
+        else return CloseGalleryAsync(target);
         return Task.CompletedTask;
     }
 

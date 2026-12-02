@@ -213,6 +213,12 @@
                 }
                 <div class="capture-tool-group capture-utilities">
 
+                    @if (CanEdit)
+                    {
+                        <button type="button" class="secondary-button capture-icon-button" title="本文を選択" aria-label="本文を選択"
+                                aria-pressed="@(_selectingText ? "true" : "false")" @onclick="() => _selectingText = !_selectingText"
+                                disabled="@(_busy || _items.Count == 0)"><CaptureIcon Name="Check" /></button>
+                    }
                     <button @ref="_toolsButton" type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" aria-haspopup="dialog" disabled="@_busy"><CaptureIcon Name="Settings" />その他</button>
                     <section id="capture-tools-menu" class="capture-action-popover" popover="auto" role="dialog" aria-label="その他の操作">
                         <h3>その他の操作</h3>
@@ -301,7 +307,9 @@
                 @foreach (var item in _items)
                 {
                     var detailsSelected = _detailItem?.Id == item.Id;
-                    <article class="capture-item @(IsRangeEdge(item) || detailsSelected || _selected.ContainsKey(item.Id) ? "capture-range-edge" : "")" @key="item.Id">
+                    var selected = _selected.ContainsKey(item.Id);
+                    var showCheckbox = CanEdit && (_selectingText || selected);
+                    <article class="capture-item @(IsRangeEdge(item) || detailsSelected || selected ? "capture-range-edge" : "") @(showCheckbox ? "capture-item-selectable" : null)" @key="item.Id">
                         @if (_pickingRange)
                         {
                             <div class="capture-row-reading">
@@ -317,6 +325,13 @@
                         }
                         else
                         {
+                            @if (showCheckbox)
+                            {
+                                <label class="capture-row-check">
+                                    <input type="checkbox" class="scenario-focus" aria-label="@($"本文を選択：{CandidatePreview(item.Text)}")" checked="@selected"
+                                           @onchange="e => AtScope(displayedScope, () => SetSelectedItem(item, e.Value is true))" disabled="@_busy" />
+                                </label>
+                            }
                             <button id="@RowDetailId(item)" type="button" class="capture-row-reading capture-row-select scenario-focus"
                                 data-capture-row="@item.Id" aria-haspopup="menu"
                                 aria-pressed="@(detailsSelected ? "true" : "false")" @onclick="() => AtScopeAsync(displayedScope, () => OpenRowDetailAsync(item))" disabled="@_busy">
@@ -335,49 +350,42 @@
             @if (_detailItem is { } detail && _detailKey is { } key)
             {
                 var shownImage = DetailImage;
-                <aside class="capture-detail-pane scenario-focus @(_detailRangeEdit is null ? null : "capture-detail-editing-range")" @ref="_detailHost" tabindex="-1" @onkeydown="HandleDetailKey">
+                <aside class="capture-detail-pane scenario-focus" @ref="_detailHost" tabindex="-1" @onkeydown="HandleDetailKey">
                     <CaptureOccurrenceDetail @key="key" RecordId="key.RecordId" Item="detail"
                         ImageCount="@(_detailImages?.Count ?? ScreenshotCount(detail))" ImageIndex="_detailImageIndex"
                         ImageSource="@_detailImageSource" ImageError="@_detailImageError" ImagesLoading="_detailImagesLoading" Disabled="_busy"
-                        Close="CloseDetail" Edit="EditDetail" Copy="CopyDetailAsync" RetryImages="RetryDetailImagesAsync"
+                        Close="CloseDetail" Edit="EditDetail" Editing="_correctionOpen" Copy="CopyDetailAsync" RetryImages="RetryDetailImagesAsync"
                         MoveImage="MoveDetailImageAsync" ImageDecodeFailed="DetailDecodeFailed">
                         <ImageActions>
                             @if (shownImage is not null && _detailImageSource is not null)
                             {
-                                <button type="button" class="scenario-action capture-danger" disabled="@(_busy || EditorOpen)"
-                                        @onclick="() => OpenDetailImageDeletion(key, shownImage)">この画像を削除…</button>
+                                <button type="button" class="scenario-action capture-occurrence-icon capture-danger" disabled="@(_busy || EditorOpen)"
+                                        aria-label="この画像を削除…" title="この画像を削除…" @onclick="() => OpenDetailImageDeletion(key, shownImage)"><CaptureIcon Name="Trash" /></button>
                             }
                         </ImageActions>
-                        <ChildContent>
-                        <div class="capture-detail-fields">
-                        <div class="capture-detail-meta">
-                            <small class="capture-muted"><time datetime="@detail.ReceivedAt.ToString("O")">@detail.ReceivedAt.ToLocalTime().ToString("M/d HH:mm:ss")</time> · @(detail.LabelName ?? "未判定")</small>
-                            <span role="status">@_detailMessage</span>
-                        </div>
+                        <Correction>
                         @if (_correctionOpen && _edit is { } editedItem)
                         {
-                            <div class="capture-inline-edit" @ref="_correctionHost" tabindex="-1">
+                            <div class="capture-inline-edit capture-occurrence-correction" role="group" aria-label="話者・分類の編集">
                                 @if (_errorLabel != DetailLiveRangeFailureLabel) { @DialogFailure("訂正失敗") }
-                                <label>分類<select @bind="_editLabel" disabled="@_busy">
+                                <label>分類<select class="scenario-focus" @ref="_correctionClassification" @bind="_editLabel" disabled="@_busy">
                                     <option value="0">未判定</option>
                                     @foreach (var label in ClassificationChoices(editedItem.LabelId ?? 0))
                                     {
                                         <option value="@label.Id">@ClassificationChoiceName(label)</option>
                                     }
                                 </select></label>
-                                <CaptureSpeakerField @key="editedItem" Value="@_editSpeaker" Speakers="_gameSpeakers"
+                                <CaptureSpeakerField @key="editedItem" @ref="_correctionSpeaker" Value="@_editSpeaker" Speakers="_gameSpeakers"
                                     ValueChanged="value => EditDetailSpeaker(key, editedItem, value)" Disabled="@(_busy || IsNarration(_editLabel))" />
                                 <div class="capture-detail-actions">
-                                    <button type="button" class="scenario-action" @onclick="DiscardCorrection" disabled="@_busy">訂正を取り消す</button>
-                                    <button type="button" class="scenario-action scenario-action--primary" @onclick="() => AtScopeAsync(displayedScope, () => SaveEditAsync(displayedProfile))" disabled="@(_busy || !EditLabelChanged(editedItem) && !EditSpeakerChanged(editedItem))">訂正を保存</button>
+                                    <button type="button" class="scenario-action" @onclick="DiscardCorrection" disabled="@_busy">取消</button>
+                                    <button type="button" class="scenario-action scenario-action--primary" aria-label="訂正を保存" @onclick="() => AtScopeAsync(displayedScope, () => SaveEditAsync(displayedProfile))" disabled="@(_busy || !EditLabelChanged(editedItem) && !EditSpeakerChanged(editedItem))">保存</button>
                                 </div>
                             </div>
                         }
+                        </Correction>
+                        <ChildContent>
                         <div class="capture-detail-actions">
-                            @if (CanEdit && (_selected.ContainsKey(detail.Id) || _items.Any(item => item.Id == detail.Id)))
-                            {
-                                <label><input type="checkbox" aria-label="この本文を選択" checked="@_selected.ContainsKey(detail.Id)" @onchange="e => AtScope(displayedScope, () => SetSelectedItem(detail, e.Value is true))" disabled="@_busy" />一括操作の対象</label>
-                            }
                             <button type="button" class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => OpenPartitionAsync(detail))" disabled="@_busy">原文・分割</button>
                             @if (_snapshot.Recording || _snapshot.Paused)
                             {
@@ -414,7 +422,6 @@
                                 }
                             </div>
                         }
-                        </div>
                         </ChildContent>
                     </CaptureOccurrenceDetail>
                 </aside>
@@ -1525,6 +1532,7 @@
                 PlayRecordingOperations.DesktopTarget(_snapshot, _profileId) != expected : expected != _rangeDraftTarget))
             throw ScopeChanged();
     }
+    private bool _selectingText;
     private void ClearSelection() => _selected.Clear();
     private bool CanOperateOnSelection => _itemsError is null && _selected.Count != 0 && CanEdit;
     private void OpenBulk()
@@ -1708,7 +1716,6 @@
         DiscardCorrection();
         _detailItem = await Store.FindCaptureItemAsync(key.RecordId, item.Id) ?? item;
         await LoadItemsAsync();
-        _detailMessage = "訂正を保存しました。";
     });
     private Task OpenPartitionAsync(CaptureTextItem item) => RunAsync(async () =>
     {

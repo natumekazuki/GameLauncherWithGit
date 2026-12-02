@@ -401,7 +401,7 @@
         }
     </text>;
 
-    private RenderFragment TextEditor(DisplayTarget target) => @<div class="play-stack" @onkeydown="e => HandleEscape(target, e, CancelTextEdit)">
+    private RenderFragment TextEditor(DisplayTarget target) => @<div class="play-stack capture-occurrence-correction" role="group" aria-label="話者・分類の編集">
         @{ var item = _editItem; }
         <label>分類
             <select class="scenario-focus" @ref="_editClassification" @bind:get="_editLabel" @bind:set="value => EditWorkspace(target, () => { if (ReferenceEquals(item, _editItem)) _editLabel = value; })" disabled="@_busy">
@@ -409,10 +409,10 @@
                 @foreach (var label in LabelChoices) { <option value="@label.Id">@ClassificationName(label.Kind, label.Name)</option> }
             </select>
         </label>
-        <CaptureSpeakerField @key="item" Value="@_editSpeaker" Speakers="_speakers" ModulePath="/assets/capture-speaker.js" Disabled="@(_busy || EditingNarration)"
+        <CaptureSpeakerField @key="item" @ref="_editSpeakerField" Value="@_editSpeaker" Speakers="_speakers" ModulePath="/assets/capture-speaker.js" Disabled="@(_busy || EditingNarration)"
             ValueChanged="value => EditWorkspace(target, () => { if (ReferenceEquals(item, _editItem) && !EditingNarration) _editSpeaker = value; })" />
         <div class="play-actions">
-            <button type="button" class="scenario-action" disabled="@_busy" @onclick="() => EditWorkspace(target, CancelTextEdit)">取消</button>
+            <button type="button" class="scenario-action" disabled="@_busy" @onclick="() => EditWorkspace(target, CloseTextEditor)">取消</button>
             <button type="button" class="scenario-action scenario-action--primary play-labeled-button" aria-label="訂正を保存" disabled="@(_busy || !TextLabelChanged(item) && !TextSpeakerChanged(item))" @onclick="() => SaveTextAsync(target, item)"><CaptureIcon Name="Save" />保存</button>
         </div>
     </div>;
@@ -425,22 +425,23 @@
             var shownImage = _galleryImage;
             <CaptureOccurrenceDetail @key="key" RecordId="key.RecordId" Item="item"
                 ImageCount="@_galleryImages?.Count" ImageIndex="_galleryIndex" ImageSource="@shownImage?.Source"
-                ImagesLoading="_galleryLoading"
+                ImagesLoading="_galleryLoading" Editing="@(_editItem is not null)"
                 ImageError="@(_galleryError ? "選んだ本文の画像を読み込めませんでした。" : null)" Disabled="ControlsDisabled"
                 Close="selected => IsDetailCurrent(target, selected) ? CloseGalleryAsync(target) : Task.CompletedTask"
-                Edit="selected => IsDetailCurrent(target, selected) ? EditTextAsync(target, item) : Task.CompletedTask"
+                Edit="request => IsDetailCurrent(target, request.Occurrence) ? EditTextAsync(target, item, request.Speaker) : Task.CompletedTask"
                 Copy="selected => CopyDetailAsync(target, selected)"
                 RetryImages="selected => ReadForDisplayedTargetAsync(target, () => IsDetailCurrent(target, selected) ? LoadGalleryImageAsync() : Task.CompletedTask)"
                 MoveImage="request => PageGalleryAsync(target, request)"
                 ImageDecodeFailed="request => { if (shownImage is not null && IsDetailCurrent(target, request.Occurrence) && request.Source == shownImage.Source) GalleryDecodeFailed(shownImage); }">
-                @if (_editItem is not null)
-                {
-                    @TextEditor(target)
-                }
+                <Correction>@TextEditor(target)</Correction>
+                <Status>
                 @if (_compactLayout && _actionError is { } detailError)
                 {
                     <CaptureFailureDetails Label="@detailError.Label" Detail="@detailError.Detail" Web="true" />
                 }
+                @if (_detailSuccess is { } detailSuccess) { <span role="status">@detailSuccess</span> }
+                </Status>
+                <ChildContent>
                 <div class="play-actions">
                     @if (!HasTextRange && _rangeDraft is null)
                     {
@@ -452,7 +453,6 @@
                                 @onclick="() => StartRangeFromDetailAsync(target, key, item)">この本文から区間を開始</button>
                     }
                     <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => CutPathAsync(target, item)">ここから別経路</button>
-                    @if (_detailSuccess is { } detailSuccess) { <span role="status">@detailSuccess</span> }
                 </div>
                 @foreach (var range in RangesFor(item))
                 {
@@ -480,6 +480,7 @@
                         }
                     </div>
                 }
+                </ChildContent>
             </CaptureOccurrenceDetail>
         }
     </div>;
