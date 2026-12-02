@@ -144,18 +144,12 @@
                         }
                         @if (ViewingLiveRecord && displayedPlay?.CanFinish == true)
                         {
-                            <button type="button" class="secondary-button capture-text-button capture-live-range-button" popovertarget="capture-live-range" aria-haspopup="dialog" disabled="@_busy">
-                                <CaptureIcon Name="Range" />@(liveSnapshot.RangeStart is not null || displayedPending is not null ? "区間指定中" : "区間")
+                            var endRange = liveSnapshot.RangeStart is not null || displayedPending is not null;
+                            <button type="button" class="secondary-button capture-text-button capture-live-range-button"
+                                disabled="@(_busy || displayedDraft is not null || displayedPending is not null || !(endRange ? liveSnapshot.RangeCanEnd : liveSnapshot.RangeCanStart))"
+                                @onclick="() => AtScopeAsync(displayedScope, () => endRange ? EndLiveRangeAsync(displayedLive) : StartLiveRangeAsync(displayedLive))">
+                                <CaptureIcon Name="@(endRange ? "End" : "Start")" />@(endRange ? "末尾を固定" : "区間を開始")
                             </button>
-                            <section id="capture-live-range" class="capture-action-popover" popover="auto" role="dialog" aria-label="記録中の区間">
-                                <h3>記録中の区間</h3>
-                                <div class="capture-action-list">
-                                    <button class="scenario-action" popovertarget="capture-live-range" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => StartLiveRangeAsync(displayedLive))" disabled="@(_busy || !liveSnapshot.RangeCanStart || displayedDraft is not null || displayedPending is not null)">区間を開始</button>
-                                    <button class="scenario-action" popovertarget="capture-live-range" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => EndLiveRangeAsync(displayedLive))" disabled="@(_busy || !liveSnapshot.RangeCanEnd || displayedDraft is not null || displayedPending is not null)">末尾を固定</button>
-                                    <button class="scenario-action" popovertarget="capture-live-range" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => CancelLiveRangeAsync(displayedLive, displayedPending))" disabled="@(_busy || (liveSnapshot.RangeStart is null && displayedPending is null))">区間指定を破棄</button>
-                                    <button type="button" class="secondary-button" popovertarget="capture-live-range" popovertargetaction="hide">閉じる</button>
-                                </div>
-                            </section>
                         }
                     </div>
                 }
@@ -179,6 +173,11 @@
                         }
                         @if (ViewingLiveRecord && displayedPlay is { CanFinish: true })
                         {
+                            @if (liveSnapshot.RangeStart is not null || displayedPending is not null)
+                            {
+                                <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide"
+                                    @onclick="() => AtScopeAsync(displayedScope, () => CancelLiveRangeAsync(displayedLive, displayedPending))" disabled="@_busy"><CaptureIcon Name="Close" />区間指定を破棄</button>
+                            }
                             <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => RequestFinishAsync(displayedLive))" disabled="@_busy"><CaptureIcon Name="Stop" />記録を終了</button>
                         }
                         @if (!_flowOpen)
