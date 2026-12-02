@@ -79,6 +79,8 @@ public partial class Capture
     {
         if (SelectedGameId == gameId && _profileId != 0)
             return ChangeHistoryScopeAsync(new() { Value = "0" });
+        if (_loadedGameId == gameId)
+            return RunAsync(LoadInitialAsync, refreshScope: false);
         Navigation.NavigateTo($"/capture?gameId={Uri.EscapeDataString(gameId)}");
         return Task.CompletedTask;
     }
