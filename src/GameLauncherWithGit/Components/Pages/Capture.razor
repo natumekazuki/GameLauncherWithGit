@@ -40,28 +40,174 @@
     var pageFailures = PageFailures().ToArray();
     var shotStatus = Screenshots.Snapshot;
     var visibleShot = VisibleShot(shotStatus);
+    var ready = !_loading && _initialError is null && !InvalidGameId;
+    var recordingHere = ViewingLiveRecord || ViewingSetup;
+    var recordLabel = sameRecordingDestination ? $"記録先：{displayedPlay!.RecordingDestinationLabel}" : $"閲覧中：{ViewedRecordLabel}";
+    var appliedFilters = new[]
+    {
+        _unregisteredOnly ? "区間未登録" : _ranges.FirstOrDefault(r => r.Id == _rangeId) is { } selectedRange ? $"区間：{RangeName(selectedRange)}" : null,
+        _filter == "none" ? "分類：未判定" : FilterKind is { } kind ? $"分類：{ClassificationName(kind)}" : null,
+        _speakerSearch.Length > 0 ? $"名前：{_speakerSearch}" : null,
+        _textSearch.Length > 0 ? $"本文：{_textSearch}" : null,
+    }.OfType<string>().ToArray();
 }
 <PageTitle>シナリオ抽出</PageTitle>
 <section class="capture-page">
     <header class="capture-header">
         <div class="capture-heading">
             <a class="secondary-button capture-icon-button" href="/" title="ゲーム一覧" aria-label="ゲーム一覧"><CaptureIcon Name="Back" /></a>
-            <h1>シナリオ</h1>
+            <h1 title="@(ready ? SelectedGameTitle : null)">@(ready ? SelectedGameTitle ?? "シナリオ" : "シナリオ")</h1>
+            @if (ready && SelectedGameTitle is not null)
+            {
+                <span class="capture-record-label" title="@recordLabel">@recordLabel</span>
+            }
+            @if (ready && !_flowOpen && _profiles.Count > 0)
+            {
+                <button type="button" class="secondary-button capture-icon-button" title="記録対象を切り替える" aria-label="記録対象を切り替える"
+                    popovertarget="capture-target-menu" aria-haspopup="dialog" disabled="@_busy"><CaptureIcon Name="Game" /></button>
+                <section id="capture-target-menu" class="capture-action-popover" popover="auto" role="dialog" aria-label="記録対象の切り替え">
+                    <h3>記録対象の切り替え</h3>
+                    <div class="capture-filters">
+                        <label class="capture-filter" title="ゲーム"><CaptureIcon Name="Game" /><select aria-label="ゲーム" value="@_profileId" @onchange="ChangeProfileAsync" disabled="@_busy">
+                            <option value="0">@(_requestedGame is { } requested && !_profiles.Any(p => p.GameId == requested.Id) ? requested.Title : "ゲームを選択")</option>
+                            @foreach (var profile in _profiles) { <option value="@profile.Id">@profile.Title@(profile.GameId is null ? "（登録なし）" : "")</option> }
+                        </select></label>
+                        @if (ShowHistoryScopes)
+                        {
+                            <label class="capture-filter" title="記録範囲"><CaptureIcon Name="History" /><select aria-label="記録範囲" value="@_historyChoice" @onchange="ChangeHistoryScopeAsync" disabled="@_busy">
+                                @if (_profile?.GameId is not null) { <option value="0">@CurrentScopeLabel</option> }
+                                @foreach (var scope in _historyScopes)
+                                {
+                                    <option value="@scope.RecordId">@ScenarioRecordLabels.ForRecord(_profileId, scope.RecordId, _historyScopes)</option>
+                                }
+                            </select></label>
+                        }
+                    </div>
+                    <div class="capture-action-list">
+                        <button type="button" class="secondary-button" popovertarget="capture-target-menu" popovertargetaction="hide">閉じる</button>
+                    </div>
+                </section>
+            }
         </div>
-        @if (pageFailures.Length > 0)
-        {
-            <div class="capture-page-failure">
-                <CaptureFailureDetails Label="@(pageFailures.Length == 1 ? pageFailures[0].Label : "シナリオの警告")"
-                    Detail="@(pageFailures.Length == 1 ? pageFailures[0].Detail : string.Join("\n\n", pageFailures.Select(x => $"{x.Label}\n{x.Detail}")))" />
+        <div class="capture-header-feedback">
+            <div class="capture-header-slot">
+                @if (pageFailures.Length > 0)
+                {
+                    var failureLabel = pageFailures.Length == 1 ? pageFailures[0].Label : "シナリオの警告";
+                    <div class="capture-page-failure" title="@failureLabel">
+                        <CaptureFailureDetails Label="@failureLabel"
+                            Detail="@(pageFailures.Length == 1 ? pageFailures[0].Detail : string.Join("\n\n", pageFailures.Select(x => $"{x.Label}\n{x.Detail}")))" />
+                    </div>
+                }
             </div>
-        }
-        @if (!_loading && _initialError is null && !InvalidGameId)
-        {
-            <nav class="capture-tabs" aria-label="表示切替">
-                <button class="secondary-button capture-text-button" aria-pressed="@(!_flowOpen)" @onclick="() => ShowViewAsync(false)" disabled="@_busy">本文</button>
-                <button class="secondary-button capture-text-button" aria-pressed="@_flowOpen" @onclick="() => ShowViewAsync(true)" disabled="@(_busy || displayedScope is null)">フロー</button>
-            </nav>
-        }
+            @if (ready && ViewingLiveRecord && displayedPlay?.CanFinish == true)
+            {
+                <div class="capture-header-slot">
+                    @if (visibleShot is { } shot)
+                    {
+                        var shotLabel = $"撮影結果 · {shot.OccurredAt.ToLocalTime():HH:mm:ss}";
+                        <button id="capture-last-shot" type="button" class="secondary-button capture-icon-button" title="@shotLabel" aria-label="@shotLabel"
+                            @onclick="() => AtScopeAsync(displayedScope, () => OpenScreenshotResultAsync(shot))" disabled="@_busy"><CaptureIcon Name="Image" /></button>
+                    }
+                </div>
+            }
+        </div>
+        <div class="capture-header-tools">
+            @if (ready)
+            {
+                @if (displayedPlay is { GameId: not null } current && !sameRecordingDestination)
+                {
+                    var recordTitle = current.GameId == displayedGameId ? current.RecordingDestinationLabel : $"{current.Title} · {current.RecordingDestinationLabel}";
+                    <button class="secondary-button capture-text-button capture-return-to-recording" title="@($"記録先：{recordTitle}")"
+                        @onclick="() => ReturnToRecordingAsync(current.GameId)" disabled="@_busy"><span>記録先：@recordTitle</span></button>
+                }
+                @if (recordingHere)
+                {
+                    var recording = RecordingDisplay;
+                    <div class="capture-recording" role="group" aria-label="記録操作">
+                        <span class="capture-recording-state" data-recording="@(recording == ScenarioRecordingDisplay.Recording ? "true" : null)" role="status">@ScenarioRecordingBar.StatusLabel(recording)</span>
+                        @if (ViewingLiveRecord && (liveSnapshot.Recording || liveSnapshot.Paused))
+                        {
+                            var pauseLabel = displayedPaused ? "記録を再開" : "記録を一時停止";
+                            <button type="button" class="secondary-button capture-icon-button" title="@pauseLabel" aria-label="@pauseLabel" disabled="@(_busy || !liveSnapshot.Connected || liveSnapshot.Preview)"
+                                @onclick="() => AtScopeAsync(displayedScope, () => ToggleRecordingPauseAsync(displayedLive, !displayedPaused))">
+                                <CaptureIcon Name="@(displayedPaused ? "Play" : "Pause")" />
+                            </button>
+                        }
+                        else if (ViewingLiveRecord && displayedPlay is { CanStart: true })
+                        {
+                            <button class="scenario-action scenario-action--primary" @onclick="() => AtScopeAsync(displayedScope, () => StartRecordingAsync(displayedPlay))" disabled="@_busy">記録を開始</button>
+                        }
+                        else if (CanPrepareRecording && displayedGameId is not null)
+                        {
+                            <button class="scenario-action scenario-action--primary" @onclick="() => PrepareRecordingAsync(displayedGameId, displayedWorkId)" disabled="@_busy">記録の準備</button>
+                        }
+                        @if (ViewingLiveRecord && displayedPlay?.CanFinish == true)
+                        {
+                            <button type="button" class="secondary-button capture-text-button capture-live-range-button" popovertarget="capture-live-range" aria-haspopup="dialog" disabled="@_busy">
+                                <CaptureIcon Name="Range" />@(liveSnapshot.RangeStart is not null || displayedPending is not null ? "区間指定中" : "区間")
+                            </button>
+                            <section id="capture-live-range" class="capture-action-popover" popover="auto" role="dialog" aria-label="記録中の区間">
+                                <h3>記録中の区間</h3>
+                                <div class="capture-action-list">
+                                    <button class="scenario-action" popovertarget="capture-live-range" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => StartLiveRangeAsync(displayedLive))" disabled="@(_busy || !liveSnapshot.RangeCanStart || displayedDraft is not null || displayedPending is not null)">区間を開始</button>
+                                    <button class="scenario-action" popovertarget="capture-live-range" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => EndLiveRangeAsync(displayedLive))" disabled="@(_busy || !liveSnapshot.RangeCanEnd || displayedDraft is not null || displayedPending is not null)">末尾を固定</button>
+                                    <button class="scenario-action" popovertarget="capture-live-range" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => CancelLiveRangeAsync(displayedLive, displayedPending))" disabled="@(_busy || (liveSnapshot.RangeStart is null && displayedPending is null))">区間指定を破棄</button>
+                                    <button type="button" class="secondary-button" popovertarget="capture-live-range" popovertargetaction="hide">閉じる</button>
+                                </div>
+                            </section>
+                        }
+                    </div>
+                }
+            }
+            @if (ready)
+            {
+                <button @ref="_toolsButton" type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" aria-haspopup="dialog" disabled="@_busy"><CaptureIcon Name="Settings" />その他</button>
+                <section id="capture-tools-menu" class="capture-action-popover" popover="auto" role="dialog" aria-label="その他の操作">
+                    <h3>その他の操作</h3>
+                    @if (ViewingLiveRecord && displayedPlay is { CanFinish: true })
+                    {
+                        <p>撮影キー：@(shotStatus.Registered ? ScenarioScreenshotService.DescribeHotkey(shotStatus.Hotkey) : "未登録")</p>
+                        @if (RecordingDisplay == ScenarioRecordingDisplay.WaitingAfterResume) { <p>新しい本文の受信後に撮影できます。</p> }
+                    }
+                    @if (recordingHere && RecordingDisplay == ScenarioRecordingDisplay.WaitingForText) { <p>ゲーム内で文章を進めてください。</p> }
+                    <div class="capture-action-list">
+                        @if (ViewingLiveRecord && (liveSnapshot.Recording || liveSnapshot.Paused))
+                        {
+                            <button type="button" class="scenario-action" popovertarget="capture-tools-menu" popovertargetaction="hide"
+                                @onclick="() => AtScopeAsync(displayedScope, () => BreakLivePathAsync(displayedLive))" disabled="@(_busy || !liveSnapshot.Recording)"><CaptureIcon Name="PathBreak" />次の本文から別経路</button>
+                        }
+                        @if (ViewingLiveRecord && displayedPlay is { CanFinish: true })
+                        {
+                            <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => RequestFinishAsync(displayedLive))" disabled="@_busy"><CaptureIcon Name="Stop" />記録を終了</button>
+                        }
+                        @if (!_flowOpen)
+                        {
+                            <button class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, OpenHistoryManagementAsync)" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="History" />履歴管理</button>
+                        }
+                        @if (ViewingLiveRecord)
+                        {
+                            <button type="button" class="secondary-button capture-text-button" aria-label="スクリーンショット設定" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenScreenshotSettings" disabled="@_busy"><CaptureIcon Name="Camera" />撮影設定</button>
+                        }
+                        <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenExtractionSettings" disabled="@_busy"><CaptureIcon Name="Settings" />抽出設定</button>
+                        @if (!_unregisteredOnly)
+                        {
+                            <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, OpenExportAsync)" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="Export" />書き出し</button>
+                        }
+                        <button type="button" class="secondary-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => OpenSavedScenesAsync(displayedScope!))" disabled="@(_busy || _recordId == 0)">保存済みの手動場面</button>
+                        @if (_screenshotCountsError is not null)
+                        {
+                            <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, RetryScreenshotCountsAsync)" disabled="@_busy"><CaptureIcon Name="Refresh" />画像件数を再読込</button>
+                        }
+                        @if (_screenshotCleanup is { RemainingImageCount: > 0 })
+                        {
+                            <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="RetryScreenshotCleanupAsync" disabled="@_busy"><CaptureIcon Name="Refresh" />後片付けを再試行</button>
+                        }
+                        <button type="button" class="secondary-button" popovertarget="capture-tools-menu" popovertargetaction="hide">閉じる</button>
+                    </div>
+                </section>
+            }
+        </div>
     </header>
     @if (_loading) { <ScenarioLoading Label="シナリオを読込中…" /> }
     else if (_initialError is not null)
@@ -74,133 +220,29 @@
     }
     else
     {
-        <div class="capture-targets">
-            @if (SelectedGameTitle is { } title)
-            {
-                <strong>@title</strong>
-                @if (sameRecordingDestination)
+        <div class="capture-sr-only" role="status">@_message</div>
+        <section class="capture-content" aria-busy="@(_busy ? "true" : "false")">
+            <div class="capture-tools">
+                <nav class="capture-tabs" aria-label="表示切替">
+                    <button class="secondary-button capture-text-button" aria-pressed="@(!_flowOpen ? "true" : "false")" @onclick="() => ShowViewAsync(false)" disabled="@_busy">本文</button>
+                    <button class="secondary-button capture-text-button" aria-pressed="@(_flowOpen ? "true" : "false")" @onclick="() => ShowViewAsync(true)" disabled="@(_busy || displayedScope is null)">フロー</button>
+                </nav>
+                @if (_flowOpen)
                 {
-                    <span>記録先：@displayedPlay!.RecordingDestinationLabel</span>
+                    <button class="secondary-button capture-icon-button" title="フローチャートを更新" aria-label="フローチャートを更新" @onclick="() => AtScopeAsync(displayedScope, RefreshAsync)" disabled="@_busy"><CaptureIcon Name="Refresh" /></button>
                 }
                 else
                 {
-                    <span>閲覧中：@ViewedRecordLabel</span>
-                }
-            }
-            @if (displayedPlay is { GameId: not null } current && !sameRecordingDestination)
-            {
-                var recordTitle = current.GameId == displayedGameId ? current.RecordingDestinationLabel : $"{current.Title} · {current.RecordingDestinationLabel}";
-                <button class="secondary-button capture-text-button" @onclick="() => ReturnToRecordingAsync(current.GameId)" disabled="@_busy">記録先：@recordTitle</button>
-            }
-        </div>
-        @if (ViewingLiveRecord || ViewingSetup)
-        {
-            <section class="capture-livebar" aria-label="記録操作">
-                <ScenarioRecordingBar State="RecordingDisplay" Disabled="_busy"
-                    ShowControls="@(ViewingLiveRecord && (liveSnapshot.Recording || liveSnapshot.Paused))"
-                    CanTogglePause="@(liveSnapshot.Connected && !liveSnapshot.Preview)" CanBreakPath="liveSnapshot.Recording"
-                    TogglePause="() => AtScopeAsync(displayedScope, () => ToggleRecordingPauseAsync(displayedLive, !displayedPaused))"
-                    BreakPath="() => AtScopeAsync(displayedScope, () => BreakLivePathAsync(displayedLive))">
-                    @if (ViewingLiveRecord && displayedPlay is { CanStart: true })
-                    {
-                        <button class="scenario-action scenario-action--primary" @onclick="() => AtScopeAsync(displayedScope, () => StartRecordingAsync(displayedPlay))" disabled="@_busy">記録を開始</button>
-                    }
-                    else if (CanPrepareRecording && displayedGameId is not null)
-                    {
-                        <button class="scenario-action scenario-action--primary" @onclick="() => PrepareRecordingAsync(displayedGameId, displayedWorkId)" disabled="@_busy">記録の準備</button>
-                    }
-                    @if (ViewingLiveRecord && displayedPlay?.CanFinish == true)
-                    {
-                        <details class="capture-live-range-menu">
-                            <summary class="scenario-focus">@(liveSnapshot.RangeStart is not null || displayedPending is not null ? "区間指定中" : "区間")</summary>
-                            <div class="capture-play-range">
-                                <button class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => StartLiveRangeAsync(displayedLive))" disabled="@(_busy || !liveSnapshot.RangeCanStart || displayedDraft is not null || displayedPending is not null)">区間を開始</button>
-                                <button class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => EndLiveRangeAsync(displayedLive))" disabled="@(_busy || !liveSnapshot.RangeCanEnd || displayedDraft is not null || displayedPending is not null)">末尾を固定</button>
-                                <button class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => CancelLiveRangeAsync(displayedLive, displayedPending))" disabled="@(_busy || (liveSnapshot.RangeStart is null && displayedPending is null))">区間指定を破棄</button>
-                            </div>
-                        </details>
-                    }
-                    @if (RecordingDisplay == ScenarioRecordingDisplay.WaitingForText)
-                    {
-                        <span>ゲーム内で文章を進めてください。</span>
-                    }
-                    @if (ViewingLiveRecord && displayedPlay?.CanFinish == true)
-                    {
-                        <div class="capture-shot-result">
-                            <span>撮影キー：@(shotStatus.Registered ? ScenarioScreenshotService.DescribeHotkey(shotStatus.Hotkey) : "未登録")</span>
-                            @if (RecordingDisplay == ScenarioRecordingDisplay.WaitingAfterResume) { <span>新しい本文の受信後に撮影できます。</span> }
-                            @if (visibleShot is { } shot)
-                            {
-                                <button id="capture-last-shot" class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => OpenScreenshotResultAsync(shot))" disabled="@_busy">撮影結果 · @shot.OccurredAt.ToLocalTime().ToString("HH:mm:ss")</button>
-                            }
-                        </div>
-                    }
-                </ScenarioRecordingBar>
-            </section>
-        }
-        <div class="capture-operation-result" role="status">@_message</div>
-        <section class="capture-content" aria-busy="@(_busy ? "true" : "false")">
-            <div class="capture-filters @(ShowHistoryScopes ? "capture-filters-scoped" : "")" hidden="@_flowOpen">
-                @if (_profiles.Count > 0)
-                {
-                    <label class="capture-filter" title="ゲーム"><CaptureIcon Name="Game" /><select aria-label="ゲーム" value="@_profileId" @onchange="ChangeProfileAsync" disabled="@_busy">
-                        <option value="0">@(_requestedGame is { } requested && !_profiles.Any(p => p.GameId == requested.Id) ? requested.Title : "ゲームを選択")</option>
-                        @foreach (var profile in _profiles) { <option value="@profile.Id">@profile.Title@(profile.GameId is null ? "（登録なし）" : "")</option> }
-                    </select></label>
-                    @if (ShowHistoryScopes)
-                    {
-                        <label class="capture-filter" title="記録範囲"><CaptureIcon Name="History" /><select aria-label="記録範囲" value="@_historyChoice" @onchange="ChangeHistoryScopeAsync" disabled="@_busy">
-                            @if (_profile?.GameId is not null) { <option value="0">@CurrentScopeLabel</option> }
-                            @foreach (var scope in _historyScopes)
-                            {
-                                <option value="@scope.RecordId">@ScenarioRecordLabels.ForRecord(_profileId, scope.RecordId, _historyScopes)</option>
-                            }
-                        </select></label>
-                    }
-                }
-                <label class="capture-filter" title="区間"><CaptureIcon Name="Range" /><select aria-label="区間" value="@TextRangeChoice" @onchange="e => AtScopeAsync(displayedScope, () => ChangeRangeAsync(e))" disabled="@(_busy || displayedScope is null)">
-                    <option value="0">全本文</option>
-                    <option value="@UnregisteredTextChoice">区間未登録</option>
-                    @foreach (var range in _ranges) { <option value="@range.Id">@RangeName(range)</option> }
-                </select></label>
-                <label class="capture-filter" title="分類"><CaptureIcon Name="Tag" /><select aria-label="分類" value="@_filter" @onchange="e => AtScopeAsync(displayedScope, () => FilterAsync(e))" disabled="@(_busy || displayedScope is null)">
-                    <option value="all">すべて</option><option value="none">未判定</option>
-                    <option value="dialogue">セリフ</option><option value="narration">地の文</option>
-                </select></label>
-            </div>
-            @if (!_flowOpen)
-            {
-                <div class="capture-history-toolbar">
-                    <form class="capture-search" @onsubmit="() => AtScopeAsync(displayedScope, SearchHistoryAsync)" @onsubmit:preventDefault>
-                        <label>名前（部分一致）<input type="search" placeholder="例：美咲" value="@_speakerSearchInput" @oninput="e => AtScope(displayedScope, () => _speakerSearchInput = e.Value?.ToString() ?? string.Empty)" disabled="@(_busy || _recordId == 0)" /></label>
-                        <label>本文（部分一致）<input type="search" placeholder="例：約束" value="@_textSearchInput" @oninput="e => AtScope(displayedScope, () => _textSearchInput = e.Value?.ToString() ?? string.Empty)" disabled="@(_busy || _recordId == 0)" /></label>
-                        <button type="submit" class="secondary-button capture-icon-button" title="検索" aria-label="検索" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="Search" /></button>
-                        <button type="button" class="secondary-button capture-icon-button" title="名前・本文の検索を解除（区間・分類は保持）" aria-label="名前・本文の検索を解除" @onclick="() => AtScopeAsync(displayedScope, ClearHistorySearchAsync)" disabled="@(_busy || !HasHistorySearch && _textSearchInput.Length == 0 && _speakerSearchInput.Length == 0)"><CaptureIcon Name="Close" /></button>
-                    </form>
-                    <button class="secondary-button capture-text-button" @onclick="() => AtScopeAsync(displayedScope, OpenHistoryManagementAsync)" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="History" />履歴管理</button>
-                </div>
-                <span class="capture-sr-only" role="status">@(!_busy && HistorySearchPending ? "検索条件は未適用" : "")</span>
-            }
-            <div class="capture-tools">
-                <div class="capture-tool-group capture-view-tools">
-                    @if (_flowOpen)
-                    {
-                        <button class="secondary-button capture-icon-button" title="フローチャートを更新" aria-label="フローチャートを更新" @onclick="() => AtScopeAsync(displayedScope, RefreshAsync)" disabled="@_busy"><CaptureIcon Name="Refresh" /></button>
-                    }
-                    else
-                    {
+                    <div class="capture-tool-group capture-pagination" role="group" aria-label="本文のページ">
                         <button class="secondary-button capture-text-button" @onclick="() => AtScopeAsync(displayedScope, JumpToLatestAsync)" disabled="@(_busy || displayedScope is null)"><CaptureIcon Name="Follow" />最新へ</button>
                         <button class="secondary-button capture-icon-button" title="古い200件" aria-label="古い200件" @onclick="() => AtScopeAsync(displayedScope, NextAsync)" disabled="@(_busy || !_hasMore)"><CaptureIcon Name="Previous" /></button>
                         <button class="secondary-button capture-icon-button" title="新しい200件" aria-label="新しい200件" @onclick="() => AtScopeAsync(displayedScope, PreviousAsync)" disabled="@(_busy || _offset == 0)"><CaptureIcon Name="Next" /></button>
-                    }
-                </div>
-                @if (!_flowOpen)
-                {
+                    </div>
                     @if (!_rangeEditorOpen && (displayedDraft ?? displayedPending) is { } draftToOpen)
                     {
                         <button class="scenario-action" @onclick="() => AtScope(displayedScope, () => OpenRangeDraft(draftToOpen, displayedDraftTarget ?? displayedLive))" disabled="@_busy">区間草稿を開く</button>
                     }
-                    <div class="capture-tool-group" aria-label="本文で区間指定">
+                    <div class="capture-tool-group" role="group" aria-label="本文で区間指定">
                         <button class="secondary-button capture-icon-button" title="本文から区間を選ぶ" aria-label="本文から区間を選ぶ" aria-pressed="@(_pickingRange ? "true" : "false")" @onclick="() => AtScopeAsync(displayedScope, ToggleTextRange)" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="Pick" /></button>
                         @if (_pickingRange)
                         {
@@ -209,56 +251,67 @@
                             <button class="secondary-button capture-icon-button" title="選択範囲を独立したフローチャートにする" aria-label="選択範囲を独立したフローチャートにする" @onclick="() => AtScope(displayedScope, () => OpenIndependentFlow())" disabled="@(_busy || !TextRangeValid)"><CaptureIcon Name="Flow" /></button>
                         }
                     </div>
-                }
-                <div class="capture-tool-group capture-utilities">
-
                     @if (CanEdit)
                     {
                         <button type="button" class="secondary-button capture-icon-button" title="本文を選択" aria-label="本文を選択"
                                 aria-pressed="@(_selectingText ? "true" : "false")" @onclick="() => _selectingText = !_selectingText"
                                 disabled="@(_busy || _items.Count == 0)"><CaptureIcon Name="Check" /></button>
                     }
-                    <button @ref="_toolsButton" type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" aria-haspopup="dialog" disabled="@_busy"><CaptureIcon Name="Settings" />その他</button>
-                    <section id="capture-tools-menu" class="capture-action-popover" popover="auto" role="dialog" aria-label="その他の操作">
-                        <h3>その他の操作</h3>
-                        <div class="capture-action-list">
-                            @if (ViewingLiveRecord && displayedPlay is { CanFinish: true })
-                            {
-                                <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => RequestFinishAsync(displayedLive))" disabled="@_busy"><CaptureIcon Name="Stop" />記録を終了</button>
-                            }
-                            @if (!_flowOpen)
-                            {
+                    @if (_selectingText || _selected.Count > 0)
+                    {
+                        <button type="button" class="secondary-button capture-text-button" title="本文の一括選択" popovertarget="capture-selection-menu" aria-haspopup="dialog" disabled="@_busy">@_selected.Count 件選択</button>
+                        <section id="capture-selection-menu" class="capture-action-popover" popover="auto" role="dialog" aria-label="本文の一括選択">
+                            <h3>本文の一括選択</h3>
+                            <div class="capture-action-list">
                                 <label><input type="checkbox" aria-label="表示分を選択" checked="@(_items.Count > 0 && _items.All(item => _selected.ContainsKey(item.Id)))" @onchange="e => AtScope(displayedScope, () => SelectPage(e))" disabled="@(_busy || _items.Count == 0 || !CanEdit)" />表示分を選択</label>
-                                <span role="status">@_selected.Count 件選択</span>
-                                <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScope(displayedScope, () => OpenBulk())" disabled="@(_busy || !CanOperateOnSelection)"><CaptureIcon Name="BulkEdit" />一括修正</button>
+                                <button type="button" class="secondary-button capture-text-button" popovertarget="capture-selection-menu" popovertargetaction="hide" @onclick="() => AtScope(displayedScope, () => OpenBulk())" disabled="@(_busy || !CanOperateOnSelection)"><CaptureIcon Name="BulkEdit" />一括修正</button>
                                 <button type="button" class="secondary-button capture-text-button" @onclick="() => AtScope(displayedScope, () => ClearSelection())" disabled="@(_busy || _selected.Count == 0)"><CaptureIcon Name="ClearSelection" />選択解除</button>
                                 @if (!ViewingLiveRecord || !_snapshot.Active)
                                 {
-                                    <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, OpenSelectedDeletionAsync)" disabled="@(_busy || !CanOperateOnSelection)"><CaptureIcon Name="Trash" />選択した本文の原文を削除</button>
+                                    <button type="button" class="secondary-button capture-text-button" popovertarget="capture-selection-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, OpenSelectedDeletionAsync)" disabled="@(_busy || !CanOperateOnSelection)"><CaptureIcon Name="Trash" />選択した本文の原文を削除</button>
                                 }
-                            }
-                            @if (ViewingLiveRecord)
-                            {
-                                <button type="button" class="secondary-button capture-text-button" aria-label="スクリーンショット設定" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenScreenshotSettings" disabled="@_busy"><CaptureIcon Name="Camera" />撮影設定</button>
-                            }
-                            <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenExtractionSettings" disabled="@_busy"><CaptureIcon Name="Settings" />抽出設定</button>
-                            @if (!_unregisteredOnly)
-                            {
-                                <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, OpenExportAsync)" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="Export" />書き出し</button>
-                            }
-                            <button type="button" class="secondary-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => OpenSavedScenesAsync(displayedScope!))" disabled="@(_busy || _recordId == 0)">保存済みの手動場面</button>
-                            @if (_screenshotCountsError is not null)
-                            {
-                                <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, RetryScreenshotCountsAsync)" disabled="@_busy"><CaptureIcon Name="Refresh" />画像件数を再読込</button>
-                            }
-                            @if (_screenshotCleanup is { RemainingImageCount: > 0 })
-                            {
-                                <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="RetryScreenshotCleanupAsync" disabled="@_busy"><CaptureIcon Name="Refresh" />後片付けを再試行</button>
-                            }
-                            <button type="button" class="secondary-button" popovertarget="capture-tools-menu" popovertargetaction="hide">閉じる</button>
-                        </div>
-                    </section>
-                </div>
+                                <button type="button" class="secondary-button" popovertarget="capture-selection-menu" popovertargetaction="hide">閉じる</button>
+                            </div>
+                        </section>
+                    }
+                    <div class="capture-search-tools">
+                        @if (appliedFilters.Length > 0)
+                        {
+                            <div class="capture-applied-filters">
+                                @foreach (var filter in appliedFilters)
+                                {
+                                    <span title="@filter">@filter</span>
+                                }
+                            </div>
+                        }
+                        <button type="button" class="secondary-button capture-text-button" data-filtered="@(appliedFilters.Length > 0 ? "true" : null)" popovertarget="capture-search-menu"
+                            aria-haspopup="dialog" disabled="@_busy"><CaptureIcon Name="Search" />検索・絞り込み</button>
+                        <section id="capture-search-menu" class="capture-action-popover" popover="auto" role="dialog" aria-label="検索・絞り込み">
+                            <h3>検索・絞り込み</h3>
+                            <form class="capture-search" @onsubmit="() => AtScopeAsync(displayedScope, SearchHistoryAsync)" @onsubmit:preventDefault>
+                                <label>名前（部分一致）<input role="searchbox" placeholder="例：美咲" value="@_speakerSearchInput" @oninput="e => AtScope(displayedScope, () => _speakerSearchInput = e.Value?.ToString() ?? string.Empty)" disabled="@(_busy || _recordId == 0)" /></label>
+                                <label>本文（部分一致）<input role="searchbox" placeholder="例：約束" value="@_textSearchInput" @oninput="e => AtScope(displayedScope, () => _textSearchInput = e.Value?.ToString() ?? string.Empty)" disabled="@(_busy || _recordId == 0)" /></label>
+                                <button type="submit" class="secondary-button capture-icon-button" title="検索" aria-label="検索" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="Search" /></button>
+                                <button type="button" class="secondary-button capture-icon-button" title="名前・本文の検索を解除（区間・分類は保持）" aria-label="名前・本文の検索を解除" @onclick="() => AtScopeAsync(displayedScope, ClearHistorySearchAsync)" disabled="@(_busy || !HasHistorySearch && _textSearchInput.Length == 0 && _speakerSearchInput.Length == 0)"><CaptureIcon Name="Close" /></button>
+                            </form>
+                            <div class="capture-filters">
+                                <label class="capture-filter" title="区間"><CaptureIcon Name="Range" /><select aria-label="区間" value="@TextRangeChoice" @onchange="e => AtScopeAsync(displayedScope, () => ChangeRangeAsync(e))" disabled="@(_busy || displayedScope is null)">
+                                    <option value="0">全本文</option>
+                                    <option value="@UnregisteredTextChoice">区間未登録</option>
+                                    @foreach (var range in _ranges) { <option value="@range.Id">@RangeName(range)</option> }
+                                </select></label>
+                                <label class="capture-filter" title="分類"><CaptureIcon Name="Tag" /><select aria-label="分類" value="@_filter" @onchange="e => AtScopeAsync(displayedScope, () => FilterAsync(e))" disabled="@(_busy || displayedScope is null)">
+                                    <option value="all">すべて</option><option value="none">未判定</option>
+                                    <option value="dialogue">セリフ</option><option value="narration">地の文</option>
+                                </select></label>
+                            </div>
+                            <div class="capture-action-list">
+                                <button type="button" class="secondary-button" popovertarget="capture-search-menu" popovertargetaction="hide">閉じる</button>
+                            </div>
+                            <span class="capture-sr-only" role="status">@(!_busy && HistorySearchPending ? "検索条件は未適用" : "")</span>
+                        </section>
+                    </div>
+                }
             </div>
             @if (_pickingRange && !_flowOpen)
             {
@@ -1731,7 +1784,8 @@
         _rowDeletion = null;
         _detailImageDeletion = null;
         // The popover item is hidden by the time its dialog receives focus.
-        _restoreToolsFocus |= _exportOpen || _savedScenes is not null;
+        _restoreToolsFocus |= _exportOpen || _savedScenes is not null || _historyDialog == HistoryDialog.Manage
+            || _screenshotSettingsOpen || (_settingsOpen && !_settingsForConnection);
         _savedScenes = null;
         CancelWindowPick(); _rangeEditorOpen = _finishOpen = false; _finishTarget = null; _error = null; _independentFlowConfirm = false; _exportDraft = null; _screenshotSettingsOpen = false; _pausedCandidates = null; _partition = null; _settingsOpen = false; _bulkOpen = false; _historyDialog = HistoryDialog.None; _deletionTargets = []; _restoreFocus = true;
     }
