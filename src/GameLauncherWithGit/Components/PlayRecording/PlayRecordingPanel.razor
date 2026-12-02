@@ -210,22 +210,34 @@
                         @onclick="() => ReadForDisplayedTargetAsync(target, LoadRangesAsync)">区間を再取得</button>
             </div>
         }
-        @if (_textRangeId is { } rangeId)
-        {
-            <p>区間：@(!_rangesError && _ranges is not null && !_ranges.Any(range => range.Id == rangeId) ? "削除された区間" : RangeName(rangeId))</p>
-        }
         @if (!CompactDetail)
         {
+            var appliedFilters = new[]
+            {
+                _speakerSearch is not null ? $"話者：{_speakerSearch}" : null,
+                _textSearch is not null ? $"本文：{_textSearch}" : null,
+                _textRangeId is { } rangeId
+                    ? $"区間：{(!_rangesError && _ranges is not null && !_ranges.Any(range => range.Id == rangeId) ? "削除された区間" : RangeName(rangeId))}"
+                    : _unregisteredOnly ? "区間未登録" : null,
+            }.OfType<string>().ToArray();
             <div class="play-list-top">
                 @TextPagination(target)
                 @if (!_compactLayout)
                 {
                     <button type="button" class="scenario-action play-labeled-button" disabled="@_busy" @onclick="() => JumpToLatestAsync(target)"><CaptureIcon Name="Follow" />最新へ</button>
                 }
-                <button type="button" class="scenario-action play-labeled-button play-text-tools-button" @ref="_textToolsButton"
+                @if (appliedFilters.Length > 0)
+                {
+                    <div class="play-applied-filters" role="group" aria-label="適用中の条件">
+                        @foreach (var filter in appliedFilters)
+                        {
+                            <span title="@filter">@filter</span>
+                        }
+                    </div>
+                }
+                <button type="button" class="scenario-action play-labeled-button play-text-tools-button" data-filtered="@(appliedFilters.Length > 0 ? "true" : null)" @ref="_textToolsButton"
                         popovertarget="play-text-tools" aria-haspopup="dialog">
-                    @if (!_compactLayout) { <CaptureIcon Name="Search" /> }
-                    @TextToolsLabel
+                    @if (!_compactLayout) { <CaptureIcon Name="Search" /> }検索・区間
                 </button>
             </div>
             <section id="play-text-tools" class="play-row-actions play-text-tools" popover="auto" role="dialog" aria-label="検索・区間">
