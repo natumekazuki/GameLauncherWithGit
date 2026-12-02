@@ -161,7 +161,6 @@
                 <label class="capture-filter" title="区間"><CaptureIcon Name="Range" /><select aria-label="区間" value="@TextRangeChoice" @onchange="e => AtScopeAsync(displayedScope, () => ChangeRangeAsync(e))" disabled="@(_busy || displayedScope is null)">
                     <option value="0">全本文</option>
                     <option value="@UnregisteredTextChoice">区間未登録</option>
-                    @if (_observedTextInterval is not null) { <option value="@ObservedTextChoice">未設定区間</option> }
                     @foreach (var range in _ranges) { <option value="@range.Id">@RangeName(range)</option> }
                 </select></label>
                 <label class="capture-filter" title="分類"><CaptureIcon Name="Tag" /><select aria-label="分類" value="@_filter" @onchange="e => AtScopeAsync(displayedScope, () => FilterAsync(e))" disabled="@(_busy || displayedScope is null)">
@@ -243,7 +242,7 @@
                                 <button type="button" class="secondary-button capture-text-button" aria-label="スクリーンショット設定" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenScreenshotSettings" disabled="@_busy"><CaptureIcon Name="Camera" />撮影設定</button>
                             }
                             <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenExtractionSettings" disabled="@_busy"><CaptureIcon Name="Settings" />抽出設定</button>
-                            @if (_observedTextInterval is null && !_unregisteredOnly)
+                            @if (!_unregisteredOnly)
                             {
                                 <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, OpenExportAsync)" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="Export" />書き出し</button>
                             }
@@ -272,8 +271,11 @@
                 @if (_flowGraph is not null)
                 {
                     <div class="capture-flow-graph" hidden="@(_flowLoading || _flowReadError is not null)" inert="@(!_flowOpen || _flowLoading || _flowReadError is not null)">
-                        <ScenarioFlowView @key="(_profileId, _recordId)" Graph="_flowGraph" MatchingComplete="_flowMatchingComplete"
-                            OpenRange="node => AtScopeAsync(displayedScope, () => OpenFlowRangeAsync(displayedScope!, node))" />
+                        <ScenarioFlowView @key="displayedScope" Graph="_flowGraph" MatchingComplete="_flowMatchingComplete"
+                            LoadRangePage="(node, offset) => InFlowScopeAsync(displayedScope, record => ScenarioFlowRangeReader.ReadAsync(Store, ScreenshotStore, record, node, offset))"
+                            ReadRangeImage="(key, imageId) => InFlowScopeAsync(displayedScope, record => ScreenshotStore.ReadEventScreenshotPngAsync(record, key, imageId))"
+                            CommitDiagram="diagram => SaveFlowAsync(displayedScope, displayedProfile, diagram)"
+                            PreviewMerge="(diagram, selection) => InFlowScopeAsync(displayedScope, record => RecordingOperations.PreviewDesktopFlowMergeAsync(record, diagram, selection))" />
                     </div>
                 }
                 @if (_flowLoading) { <ScenarioLoading Label="フローチャートを読込中…" /> }
@@ -868,7 +870,7 @@
     private string _rangeName = "";
     private bool EditorOpen => _savedScenes is not null || _independentFlowConfirm || _exportOpen || _screenshotSettingsOpen || _settingsOpen || _bulkOpen || _partition is not null || _rangeEditorOpen || _finishOpen || _historyDialog != HistoryDialog.None;
     private CapturePosition? _pageCeiling;
-    private bool CanEdit => _rangeId == 0 && _observedTextInterval is null && !_pickingRange;
+    private bool CanEdit => _rangeId == 0 && !_pickingRange;
     private bool TextRangeValid => _rangeFirst is not null && _rangeLast is not null && _rangeFirst.StartPosition.CompareTo(_rangeLast.EndPosition) < 0;
     private string TextRangeSummary => !_pickingRange ? ""
         : $"開始：{(_rangeFirst is null ? "未指定" : CandidatePreview(_rangeFirst.Text))} ／ 終了：{(_rangeLast is null ? "未指定" : CandidatePreview(_rangeLast.Text))}";
@@ -893,7 +895,7 @@
     private IEnumerable<CaptureLabel> ClassificationChoices(long current) => FixedLabels.Concat(_labels.Where(x => x.Id == current && !FixedLabels.Any(y => y.Id == current)));
     private static string ClassificationChoiceName(CaptureLabel label) => label.Kind is CaptureKind.Dialogue or CaptureKind.Narration ? ClassificationName(label.Kind) : label.Name;
     private string EmptyMessage => SelectedGameTitle is null ? "ゲーム未選択"
-        : HasHistorySearch || _filter != "all" || _rangeId != 0 || _unregisteredOnly || _observedTextInterval is not null ? "条件に一致する本文はありません" : "保存された本文はありません";
+        : HasHistorySearch || _filter != "all" || _rangeId != 0 || _unregisteredOnly ? "条件に一致する本文はありません" : "保存された本文はありません";
     private static string CandidatePreview(string text) => string.Concat(text.Take(60)).ReplaceLineEndings(" ");
     private sealed class PartDraft { public string Text { get; set; } = ""; public long Label { get; set; } public string Speaker { get; set; } = ""; }
     protected override void OnInitialized()
@@ -1194,10 +1196,10 @@
     {
         // SQLite reads and substring matching must not block the UI while browsing large histories.
         var recordId = _recordId; var rangeId = _rangeId; var kind = FilterKind; var unclassified = _filter == "none";
-        var text = _textSearch; var speaker = _speakerSearch; var interval = _observedTextInterval; var unregistered = _unregisteredOnly;
+        var text = _textSearch; var speaker = _speakerSearch; var unregistered = _unregisteredOnly;
         return Task.Run(() => Store.GetGameCaptureItemsAsync(recordId, limit, offset,
             unclassifiedOnly: unclassified, latest: true, rangeId: rangeId == 0 ? null : rangeId, kind: kind,
-            textSearch: text, speakerSearch: speaker, before: before, interval: interval, unregisteredOnly: unregistered));
+            textSearch: text, speakerSearch: speaker, before: before, unregisteredOnly: unregistered));
     }
     private Task SearchHistoryAsync() => RunAsync(async () =>
     {
@@ -1297,7 +1299,6 @@
         var rangeId = 0L;
         if (!unregistered && (!long.TryParse(e.Value?.ToString(), out rangeId)
             || rangeId != 0 && !_ranges.Any(range => range.Id == rangeId))) return;
-        _observedTextInterval = null;
         _rangeId = rangeId;
         _unregisteredOnly = unregistered;
         await ReloadFilteredItemsAsync();
@@ -1391,7 +1392,6 @@
         _textSearch = _speakerSearch = "";
         _rangeId = 0;
         _unregisteredOnly = false;
-        _observedTextInterval = null;
         _filter = "all";
     }
     private Task StartLiveRangeAsync(PlayRecordingTarget expected) => RunAsync(async () =>
@@ -1765,7 +1765,7 @@
     /// <summary>Opens the common export form with the structure-only format selected.</summary>
     private Task OpenExportAsync()
     {
-        if (_profile is not { } profile || _displayedScope is not { } scope || _observedTextInterval is not null || _unregisteredOnly)
+        if (_profile is not { } profile || _displayedScope is not { } scope || _unregisteredOnly)
             return Task.CompletedTask;
         // RunAsync の最初の await より前に適用中の条件を控える。新着で背後の一覧の条件が解除されることがある。
         var selection = new ScenarioArchiveSelection(RangeId: _rangeId == 0 ? null : _rangeId,

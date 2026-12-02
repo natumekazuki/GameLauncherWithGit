@@ -27,8 +27,7 @@ public partial class PlayRecordingPanel
         _ => "検索・区間"
     };
     private long? _textRangeId;
-    private ScenarioRangeFlowNode? _openedFlowRange;
-    private bool HasTextRange => _textRangeId is not null || _openedFlowRange is not null;
+    private bool HasTextRange => _textRangeId is not null;
     private IReadOnlyList<CaptureTextItem>? _textItems;
     private IReadOnlyDictionary<CaptureEventKey, int>? _imageCounts;
     private bool _imageCountsFailed;
@@ -121,7 +120,6 @@ public partial class PlayRecordingPanel
         _latest = true;
         _textRangeId = null;
         _unregisteredOnly = false;
-        _openedFlowRange = null;
         _textSearch = _speakerSearch = null;
         _readingPosition = _restoreReadingPosition = null;
         _scrollToLatest = false;
@@ -134,7 +132,7 @@ public partial class PlayRecordingPanel
         await CloseCompactTextToolsAsync();
         _textSearch = Optional(_textSearchInput);
         _speakerSearch = Optional(_speakerSearchInput);
-        await OpenTextViewAsync(_textRangeId, _openedFlowRange, _unregisteredOnly);
+        await OpenTextViewAsync(_textRangeId, _unregisteredOnly);
         FreezeTextPage();
     });
 
@@ -146,14 +144,13 @@ public partial class PlayRecordingPanel
         FocusAfterRender(FocusTarget.Text);
     });
 
-    private async Task OpenTextViewAsync(long? rangeId, ScenarioRangeFlowNode? flowRange = null, bool unregisteredOnly = false)
+    private async Task OpenTextViewAsync(long? rangeId, bool unregisteredOnly = false)
     {
         _pendingTail = null;
         _pane = Pane.Text;
         _latest = false;
         _textRangeId = rangeId;
         _unregisteredOnly = unregisteredOnly;
-        _openedFlowRange = flowRange;
         _readingPosition = null;
         _restoreReadingPosition = null;
         _selectedItemId = null;

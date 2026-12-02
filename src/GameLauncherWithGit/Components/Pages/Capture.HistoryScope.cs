@@ -242,7 +242,6 @@ public partial class Capture
         _flowNeedsReload = false;
         _flowLoading = false;
         _flowReadError = null;
-        _observedTextInterval = null;
         _textTopBeforeFlow = _restoreFlowTextTop = null;
         _pendingLiveRange = null;
         _rangeDraftTarget = _settingsTarget = null;

@@ -19,12 +19,11 @@ public partial class ScenarioFlowView
 
     [Parameter, EditorRequired] public ScenarioRangeFlowGraph Graph { get; set; } = new([], [], []);
     [Parameter] public bool MatchingComplete { get; set; }
-    [Parameter] public EventCallback<ScenarioRangeFlowNode> OpenRange { get; set; }
-    [Parameter] public Func<ScenarioRangeFlowNode, int, Task<ScenarioFlowRangePage>>? LoadRangePage { get; set; }
-    [Parameter] public Func<CaptureEventKey, string, Task<byte[]>>? ReadRangeImage { get; set; }
+    [Parameter, EditorRequired] public Func<ScenarioRangeFlowNode, int, Task<ScenarioFlowRangePage>> LoadRangePage { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<CaptureEventKey, string, Task<byte[]>> ReadRangeImage { get; set; } = default!;
     [Parameter] public string ModulePath { get; set; } = "./scenario-flow.js";
-    [Parameter] public Func<ScenarioRangeFlowGraph, Task<ScenarioRangeFlowGraph>>? CommitDiagram { get; set; }
-    [Parameter] public Func<ScenarioRangeFlowGraph, ScenarioRangeFlowMergeSelection, Task<ScenarioRangeFlowGraph>>? PreviewMerge { get; set; }
+    [Parameter, EditorRequired] public Func<ScenarioRangeFlowGraph, Task<ScenarioRangeFlowGraph>> CommitDiagram { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<ScenarioRangeFlowGraph, ScenarioRangeFlowMergeSelection, Task<ScenarioRangeFlowGraph>> PreviewMerge { get; set; } = default!;
 
     private enum EditMode { None, Source, Target, Connection, MergeFrom, MergeTo, MergePreview }
     private readonly string _arrowId = $"flow-arrow-{Guid.NewGuid():N}";
@@ -52,7 +51,7 @@ public partial class ScenarioFlowView
 
     private ScenarioRangeFlowGraph Current => _current ?? Graph;
     private ScenarioRangeFlowGraph Diagram => _mode == EditMode.MergePreview ? _draft! : Current;
-    private bool CanSelectEdge => CommitDiagram is not null && (_mode is EditMode.None or EditMode.Connection) && _draft is null;
+    private bool CanSelectEdge => (_mode is EditMode.None or EditMode.Connection) && _draft is null;
     private bool IsPickingNode => _mode is EditMode.Source or EditMode.Target or EditMode.Connection or EditMode.MergeFrom or EditMode.MergeTo;
     private int Zoom => ZoomLevels[_zoomIndex];
     private int Scaled(int size) => _fit ? size : (int)Math.Ceiling(size * Zoom / 100d);
@@ -79,8 +78,6 @@ public partial class ScenarioFlowView
             case EditMode.MergePreview:
                 return Task.CompletedTask;
         }
-        if (LoadRangePage is null || ReadRangeImage is null)
-            return OpenRange.InvokeAsync(node);
         _reading = node;
         return Task.CompletedTask;
     }
@@ -110,7 +107,7 @@ public partial class ScenarioFlowView
             _focusViewport = false;
             await _viewport.FocusAsync(preventScroll: true);
         }
-        if (CommitDiagram is null || _module is not null) return;
+        if (_module is not null) return;
         _module = await JS.InvokeAsync<IJSObjectReference>("import", ModulePath);
         _receiver = DotNetObjectReference.Create(this);
         await _module.InvokeVoidAsync("observeDiagram", _root, _receiver);
@@ -178,7 +175,7 @@ public partial class ScenarioFlowView
         try
         {
             var current = Current;
-            var result = await PreviewMerge!(current, new(_mergeFrom.ToArray(), _mergeTo.ToArray()));
+            var result = await PreviewMerge(current, new(_mergeFrom.ToArray(), _mergeTo.ToArray()));
             if (!ReferenceEquals(current, Current)) return;
             _chartBeforePreview = _chartId;
             _chartId = result.Charts.First(chart => chart.NodeIds.Any(id => !current.Nodes.Any(n => n.Id == id))).Id;
@@ -197,7 +194,7 @@ public partial class ScenarioFlowView
         _editError = null;
         try
         {
-            var graph = await CommitDiagram!(_draft!);
+            var graph = await CommitDiagram(_draft!);
             if (Graph.Version is { } latest && graph.Version is { } saved && latest.Observation.CaptureGameId != saved.Observation.CaptureGameId)
                 return;
             _current = graph;

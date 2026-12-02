@@ -273,7 +273,6 @@ public partial class PlayRecordingPanel
         ResetTextPages();
         _textRangeId = null;
         _unregisteredOnly = false;
-        _openedFlowRange = null;
         _textSearchInput = _speakerSearchInput = "";
         _textSearch = _speakerSearch = null;
         _textItems = null;
