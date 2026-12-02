@@ -146,6 +146,37 @@ public sealed class ScenarioRangeFlowStoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ClearingHistoryRemovesOnlyThatRecordsSavedDiagram()
+    {
+        async Task<long> SaveDiagramAsync(string game)
+        {
+            var record = await CreateRecordAsync(game);
+            var session = await AppendTraceAsync(record, ["前半の本文", "後半の本文"]);
+            await _store.SaveCaptureRangeAsync(record, "前半", new(session, 1, 0), new(session, 1, 5));
+            var material = await _store.GetScenarioMaterialAsync(record, new());
+            var graph = await _store.ReadScenarioFlowDiagramAsync(material);
+            Assert.Equal(2, graph.Nodes.Count);
+            Assert.Single(graph.Edges);
+            await _store.SaveScenarioFlowDiagramAsync(record, graph);
+            return record;
+        }
+
+        var clearedRecord = await SaveDiagramAsync("cleared");
+        var keptRecord = await SaveDiagramAsync("kept");
+        await _store.ClearCaptureHistoryAsync(clearedRecord);
+
+        await using var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Database);
+        var cleared = await reopened.ReadScenarioFlowDiagramAsync(await reopened.GetScenarioMaterialAsync(clearedRecord, new()));
+        Assert.Empty(cleared.Charts);
+        Assert.Empty(cleared.Nodes);
+        Assert.Empty(cleared.Edges);
+        var kept = await reopened.ReadScenarioFlowDiagramAsync(await reopened.GetScenarioMaterialAsync(keptRecord, new()));
+        Assert.Equal(1, kept.Version!.Edit);
+        Assert.Equal(2, kept.Nodes.Count);
+        Assert.Single(kept.Edges);
+    }
+
+    [Fact]
     public async Task SavedDiagramDropsOnlySelectedEdgeAndNewObservationCanRestoreIt()
     {
         var record = await CreateRecordAsync("diagram");

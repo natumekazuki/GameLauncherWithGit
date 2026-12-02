@@ -4,7 +4,7 @@
 @inject IJSRuntime JS
 
 <section class="scenario-flow" aria-label="シナリオのフローチャート" data-flow-chart-id="@_chartId"
-         data-flow-drag-enabled="@(CommitDiagram is not null && _mode == EditMode.None ? "" : null)" @ref="_root" @onkeydown="HandleKeys">
+         data-flow-drag-enabled="@(_mode == EditMode.None ? "" : null)" @ref="_root" @onkeydown="HandleKeys">
     @if (_nodes.Length == 0)
     {
         <p class="flow-empty">経路なし</p>
@@ -28,63 +28,57 @@
                 <output aria-live="polite">@(_fit ? "全体" : _overview ? "自動" : $"{Zoom}%")</output>
                 <button type="button" class="scenario-action flow-zoom-step" @onclick="ZoomIn" disabled="@(!_fit && _zoomIndex == ZoomLevels.Length - 1)" aria-label="拡大"><CaptureIcon Name="Plus" /></button>
             </div>
-            @if (CommitDiagram is not null)
-            {
-                <div class="flow-actions" role="group" aria-label="フローの編集">
-                    @switch (_mode)
-                    {
-                        case EditMode.None:
-                            <button type="button" class="scenario-action" @onclick="StartConnection">接続</button>
-                            @if (PreviewMerge is not null)
-                            {
-                                <button type="button" class="scenario-action" @onclick="StartMerge">マージ</button>
-                            }
-                            break;
-                        case EditMode.Source:
-                        case EditMode.Target:
-                            <span>@(_mode == EditMode.Source ? "接続元" : "接続先")</span>
-                            <button type="button" class="scenario-action" @onclick="CancelEdit">取消</button>
-                            break;
-                        case EditMode.Connection:
-                            @if (_edge is { } editing)
-                            {
-                                <span class="flow-edge-label">@EdgeLabel(editing)</span>
-                            }
-                            @if (_draft is null)
-                            {
-                                <button type="button" class="scenario-action" @onclick="RemoveEdge">矢印を削除</button>
-                            }
-                            else
-                            {
-                                <button type="button" class="scenario-action flow-save" @ref="_save" @onclick="SaveAsync" disabled="@_busy">保存</button>
-                            }
-                            <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
-                            break;
-                        case EditMode.MergeFrom:
-                            <span>マージ元</span>
-                            <button type="button" class="scenario-action" disabled="@(_mergeFrom.Count == 0)"
-                                    @onclick="() => _mode = EditMode.MergeTo">マージ先へ</button>
-                            <button type="button" class="scenario-action" @onclick="CancelEdit">取消</button>
-                            break;
-                        case EditMode.MergeTo:
-                            <span>マージ先</span>
-                            <button type="button" class="scenario-action" disabled="@(_mergeTo.Count == 0 || _busy)" @onclick="PreviewAsync">プレビュー</button>
-                            <button type="button" class="scenario-action" @onclick="ChooseAgain" disabled="@_busy">選び直す</button>
-                            <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
-                            break;
-                        case EditMode.MergePreview:
-                            <span>マージ結果</span>
+            <div class="flow-actions" role="group" aria-label="フローの編集">
+                @switch (_mode)
+                {
+                    case EditMode.None:
+                        <button type="button" class="scenario-action" @onclick="StartConnection">接続</button>
+                        <button type="button" class="scenario-action" @onclick="StartMerge">マージ</button>
+                        break;
+                    case EditMode.Source:
+                    case EditMode.Target:
+                        <span>@(_mode == EditMode.Source ? "接続元" : "接続先")</span>
+                        <button type="button" class="scenario-action" @onclick="CancelEdit">取消</button>
+                        break;
+                    case EditMode.Connection:
+                        @if (_edge is { } editing)
+                        {
+                            <span class="flow-edge-label">@EdgeLabel(editing)</span>
+                        }
+                        @if (_draft is null)
+                        {
+                            <button type="button" class="scenario-action" @onclick="RemoveEdge">矢印を削除</button>
+                        }
+                        else
+                        {
                             <button type="button" class="scenario-action flow-save" @ref="_save" @onclick="SaveAsync" disabled="@_busy">保存</button>
-                            <button type="button" class="scenario-action" @onclick="ChooseAgain" disabled="@_busy">選び直す</button>
-                            <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
-                            break;
-                    }
-                    @if (_editError is { } error)
-                    {
-                        <CaptureFailureDetails Label="フローの編集失敗" Detail="@error" Web="@(ModulePath.StartsWith("/assets/", StringComparison.Ordinal))" />
-                    }
-                </div>
-            }
+                        }
+                        <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
+                        break;
+                    case EditMode.MergeFrom:
+                        <span>マージ元</span>
+                        <button type="button" class="scenario-action" disabled="@(_mergeFrom.Count == 0)"
+                                @onclick="() => _mode = EditMode.MergeTo">マージ先へ</button>
+                        <button type="button" class="scenario-action" @onclick="CancelEdit">取消</button>
+                        break;
+                    case EditMode.MergeTo:
+                        <span>マージ先</span>
+                        <button type="button" class="scenario-action" disabled="@(_mergeTo.Count == 0 || _busy)" @onclick="PreviewAsync">プレビュー</button>
+                        <button type="button" class="scenario-action" @onclick="ChooseAgain" disabled="@_busy">選び直す</button>
+                        <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
+                        break;
+                    case EditMode.MergePreview:
+                        <span>マージ結果</span>
+                        <button type="button" class="scenario-action flow-save" @ref="_save" @onclick="SaveAsync" disabled="@_busy">保存</button>
+                        <button type="button" class="scenario-action" @onclick="ChooseAgain" disabled="@_busy">選び直す</button>
+                        <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
+                        break;
+                }
+                @if (_editError is { } error)
+                {
+                    <CaptureFailureDetails Label="フローの編集失敗" Detail="@error" Web="@(ModulePath.StartsWith("/assets/", StringComparison.Ordinal))" />
+                }
+            </div>
             @if (!MatchingComplete)
             {
                 <span class="flow-matching" role="status">照合途中</span>
@@ -150,8 +144,8 @@
         </div>
     }
 </section>
-@if (_reading is { } reading && LoadRangePage is { } loadPage && ReadRangeImage is { } readImage)
+@if (_reading is { } reading)
 {
-    <ScenarioFlowRangeView @key="reading.Id" Node="reading" LoadPage="loadPage" ReadImage="readImage"
+    <ScenarioFlowRangeView @key="reading.Id" Node="reading" LoadPage="LoadRangePage" ReadImage="ReadRangeImage"
                            Close="CloseReader" ModulePath="@ModulePath" />
 }

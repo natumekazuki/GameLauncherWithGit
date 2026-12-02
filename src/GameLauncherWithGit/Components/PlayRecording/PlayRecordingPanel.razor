@@ -278,10 +278,6 @@
         {
             <p>区間：@(!_rangesError && _ranges is not null && !_ranges.Any(range => range.Id == rangeId) ? "削除された区間" : RangeName(rangeId))</p>
         }
-        else if (_openedFlowRange is { } openedRange)
-        {
-            <p>区間：@openedRange.Name</p>
-        }
         else if (_unregisteredOnly && !_compactLayout)
         {
             <p>区間未登録の本文を表示中</p>
@@ -537,16 +533,18 @@
 
     private RenderFragment PathsPane => @<section class="play-panel play-stack" aria-labelledby="play-paths-title">
         @{ var target = ForDisplay(_state!); }
-        <div class="play-toolbar"><h2 id="play-paths-title">観測した経路</h2><button type="button" class="scenario-action play-icon-button" title="経路を更新" aria-label="経路を更新" disabled="@_busy" @onclick="() => ReadForDisplayedTargetAsync(target, LoadPathsAsync)"><CaptureIcon Name="Refresh" /></button></div>
+        <div class="play-toolbar"><h2 id="play-paths-title">物語の経路</h2><button type="button" class="scenario-action play-icon-button" title="経路を更新" aria-label="経路を更新" disabled="@_busy" @onclick="() => ReadForDisplayedTargetAsync(target, LoadPathsAsync)"><CaptureIcon Name="Refresh" /></button></div>
         @if (_pathsError) { <div><CaptureFailureDetails Label="経路の取得失敗" Detail="経路を読み込めませんでした。経路を更新してください。" Web="true" /></div> }
         else if (_pathsLoading) { <ScenarioLoading Label="経路を読み込み中…" /> }
         @if (_graph is { } graph)
         {
             var hidden = _pathsLoading || _pathsNeedReload || _pathsError;
             <div hidden="@hidden" inert="@(_busy || hidden)">
-                <ScenarioFlowView @key="(target.GameId, target.Recording.HistoryRoot, target.ConnectionVersion)"
-                                  Graph="graph" MatchingComplete="_matchingComplete"
-                                  OpenRange="node => OpenFlowRangeAsync(target, node)" />
+                <ScenarioFlowView @key="target.Workspace" Graph="graph" MatchingComplete="_matchingComplete" ModulePath="/assets/scenario-flow.js"
+                    LoadRangePage="(node, offset) => UseAsync(target, game => Operations.GetFlowRangePageAsync(game, target.Recording, node, offset))"
+                    ReadRangeImage="(key, imageId) => UseAsync(target, game => Operations.ReadScreenshotAsync(game, target.Recording, key, imageId))"
+                    CommitDiagram="diagram => SaveFlowAsync(target, diagram)"
+                    PreviewMerge="(diagram, selection) => UseAsync(target, game => Operations.PreviewFlowMergeAsync(game, target.Recording, diagram, selection))" />
             </div>
         }
     </section>;
