@@ -215,6 +215,10 @@
     gap: .4rem .65rem;
 }
 .scenario-range-frame-heading {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: var(--scenario-surface);
     padding: .25rem .55rem;
     border-block-end: 1px solid var(--scenario-border);
 }
