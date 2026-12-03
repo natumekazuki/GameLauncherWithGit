@@ -241,17 +241,18 @@ public sealed partial class SqliteGameLibraryStore
     {
         if (received.Role == CaptureRole.Name || received.Text.Length == 0) return;
         ValidateCaptureLabel(labels, received.LabelId);
-        var segments = ScenarioTextProcessor.Split(received.Text, rules);
+        var sourceLabel = labels.FirstOrDefault(x => x.Id == received.LabelId);
+        var segments = ScenarioTextProcessor.Split(received.Text, rules, sourceLabel?.Kind);
         // Fresh appends bypass exclusions; only historical rebuilds can have suppressed source positions.
         var retained = deleted is { Count: > 0 } ? ExcludeDeletedCaptureSegments(segments, deleted) : segments;
         foreach (var segment in retained)
         {
             var labelId = received.LabelId ?? labels.FirstOrDefault(x => x.Kind == segment.Kind)?.Id;
             await using var command = CaptureCommand(connection, transaction, """
-                INSERT INTO CaptureItems(SessionId,ReceiveSequence,StartUtf16,LengthUtf16,AutoLabelId)
-                VALUES($session,$sequence,$start,$length,$label)
+                INSERT INTO CaptureItems(SessionId,ReceiveSequence,StartUtf16,LengthUtf16,AutoLabelId,AutoSpeakerText)
+                VALUES($session,$sequence,$start,$length,$label,$speaker)
                 """, ("$session", sessionId), ("$sequence", received.Sequence),
-                ("$start", segment.Start), ("$length", segment.Length), ("$label", labelId));
+                ("$start", segment.Start), ("$length", segment.Length), ("$label", labelId), ("$speaker", segment.Speaker));
             await command.ExecuteNonQueryAsync();
         }
     }
@@ -505,7 +506,7 @@ public sealed partial class SqliteGameLibraryStore
             }
             else foreach (var item in target)
             {
-                var segments = ScenarioTextProcessor.Split(item.Text, rules);
+                var segments = ScenarioTextProcessor.Split(item.Text, rules with { SpeakerBeforeDialogue = false });
                 var label = sourceLabel ?? (segments.Count == 1 ? labels.FirstOrDefault(x => x.Kind == segments[0].Kind)?.Id : null);
                 await using var update = CaptureCommand(connection, transaction,
                     "UPDATE CaptureItems SET AutoLabelId=$label WHERE Id=$id AND SessionId=$session",

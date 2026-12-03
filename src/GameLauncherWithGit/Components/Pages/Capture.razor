@@ -712,6 +712,7 @@
                     <section class="capture-rules"><h3>自動判定</h3>
                         <label><input type="checkbox" @bind="_split" @bind:after="PreviewRulesAsync" /> 「…」はセリフ</label>
                         <label><input type="checkbox" @bind="_outside" @bind:after="PreviewRulesAsync" disabled="@(!_split)" /> 括弧の外は地の文</label>
+                        <label><input type="checkbox" @bind="_speakerBeforeDialogue" @bind:after="PreviewRulesAsync" disabled="@(!_split)" /> 「…」の直前は話者名</label>
                     </section>
                     @if (_settingsForConnection)
                     {
@@ -838,7 +839,7 @@
     private long _profileId, _rangeId, _bulkLabel;
     private bool _unregisteredOnly;
     private int _processId, _offset;
-    private bool _latestPage = true, _busy, _loading = true, _split = true, _outside;
+    private bool _latestPage = true, _busy, _loading = true, _split = true, _outside, _speakerBeforeDialogue;
     private string _filter = "all", _processSearch = "";
     private string _textSearchInput = "", _textSearch = "", _speakerSearchInput = "", _speakerSearch = "";
     private bool HasHistorySearch => _textSearch.Length > 0 || _speakerSearch.Length > 0;
@@ -1126,7 +1127,7 @@
         _profile = _profiles.FirstOrDefault(x => x.Id == _profileId);
         _historyChoice = _profile?.GameId is null ? _profileId : 0;
         _labels = _profile is null ? [] : await Store.GetCaptureLabelsAsync(_profile.Id);
-        if (_profile is not null) { _split = _profile.Rules.SplitDialogue; _outside = _profile.Rules.OutsideIsNarration; }
+        if (_profile is not null) LoadRuleChoices(_profile.Rules);
         await RefreshScopeAsync(reload: true);
     }
     private async Task RefreshRangeStateAsync(CaptureSnapshot displayed)
@@ -1675,7 +1676,7 @@
             _snapshot = CaptureService.Snapshot; _candidateKey = ""; _pausedCandidates = null; _sourceSearch = ""; _profile = _snapshot.Profile;
             if (_profile?.Id == expected.ProfileId)
                 _settingsTarget = PlayRecordingOperations.DesktopTarget(_snapshot, expected.ProfileId);
-            if (_profile is not null) { _split = _profile.Rules.SplitDialogue; _outside = _profile.Rules.OutsideIsNarration; }
+            if (_profile is not null) LoadRuleChoices(_profile.Rules);
         }
         SetSettingsTab(1);
     });
@@ -1716,10 +1717,17 @@
     });
     private Task PreviewRulesAsync() => _snapshot.Preview ? RunAsync(() => ApplyRulesAsync()) : Task.CompletedTask;
     private Task SaveRulesAsync() => RunAsync(() => ApplyRulesAsync(), "新着に適用しました。");
+    private void LoadRuleChoices(CaptureRules rules)
+    {
+        _split = rules.SplitDialogue;
+        _outside = rules.OutsideIsNarration;
+        _speakerBeforeDialogue = rules.SpeakerBeforeDialogue;
+    }
     private async Task ApplyRulesAsync(PlayRecordingTarget? expected = null)
     {
         if (_profile is null) return;
-        await PersistRulesAsync(_profile.Rules with { SplitDialogue = _split, OutsideIsNarration = _outside }, expected: expected);
+        await PersistRulesAsync(_profile.Rules with
+        { SplitDialogue = _split, OutsideIsNarration = _outside, SpeakerBeforeDialogue = _speakerBeforeDialogue }, expected: expected);
         _snapshot = CaptureService.Snapshot;
     }
     private async Task PersistRulesAsync(CaptureRules rules, CaptureSource? selectedSource = null, PlayRecordingTarget? expected = null)

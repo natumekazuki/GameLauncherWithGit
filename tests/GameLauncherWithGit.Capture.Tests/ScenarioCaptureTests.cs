@@ -107,9 +107,50 @@ public sealed class ScenarioCaptureTests : IDisposable
         var parts = ScenarioTextProcessor.Split(raw, new() { OutsideIsNarration = true });
         Assert.Equal(raw, string.Concat(parts.Select(x => raw.Substring(x.Start, x.Length))));
         Assert.Equal(new CaptureKind?[] { CaptureKind.Narration, CaptureKind.Dialogue, CaptureKind.Dialogue, CaptureKind.Narration }, parts.Select(x => x.Kind));
+        Assert.Equal(parts.ToArray(), ScenarioTextProcessor.Split(raw, new() { OutsideIsNarration = true, SpeakerBeforeDialogue = true }).ToArray());
         Assert.Throws<ArgumentException>(() => ScenarioTextProcessor.ValidateBoundaries(raw, [2]));
         ScenarioTextProcessor.ValidateBoundaries(raw, [3]);
         Assert.Null(Assert.Single(ScenarioTextProcessor.Split("「未完", new() { OutsideIsNarration = true })).Kind);
+    }
+
+    [Fact]
+    public async Task InlineSpeakerAppliesOnlyToNewTextAndSurvivesSeparateNameMatching()
+    {
+        var (profile, session) = await StartAsync();
+        var host = new FakeHost();
+        await using var manager = new ScenarioCaptureService(_store, host, NullLogger<ScenarioCaptureService>.Instance);
+        Assert.True(await manager.BeginGameAsync("game"));
+        await manager.SelectProcessAsync(Environment.ProcessId);
+        var body = Source with { ProcessId = (uint)Environment.ProcessId };
+        var rules = new CaptureRules
+        {
+            OutsideIsNarration = true,
+            SpeakerBeforeDialogue = true,
+            Selections = [new(body.HookCode, body.HookName, body.Context, body.Context2, CaptureRole.Body)]
+        };
+        const string raw = "美咲　 「おはよう『友人』」 ";
+        var time = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await _store.AppendCaptureAsync(session, Receive(1, raw, time: time), profile.Rules);
+        await manager.SaveRulesAsync(rules);
+        host.Emit(body, raw);
+        var preview = Assert.Single(manager.Snapshot.PreviewItems);
+        Assert.Equal(("美咲", "「おはよう『友人』」", CaptureKind.Dialogue), (preview.Speaker, preview.Text, preview.Kind));
+        await manager.ConfirmProcessAsync();
+        var savedRules = (await _store.FindCaptureProfileAsync("game"))!.Rules;
+        Assert.True(savedRules.SpeakerBeforeDialogue);
+
+        await _store.AppendCaptureAsync(session, Receive(2, raw, time: time.AddSeconds(4)), savedRules);
+        await _store.AppendCaptureAsync(session, Receive(3, "別の名前", CaptureRole.Name, time.AddSeconds(4)), savedRules);
+        await _store.ResolveCaptureSpeakersAsync(session, time, time.AddSeconds(8));
+        var rows = await _store.GetCaptureItemsAsync(session);
+        var previous = rows.Where(x => x.Sequence == 1).ToArray();
+        Assert.Equal(raw, string.Concat(previous.Select(x => x.Text)));
+        Assert.All(previous, item => Assert.Null(item.Speaker));
+        var saved = Assert.Single(rows, item => item.Sequence == 2);
+        Assert.Equal((preview.Speaker, preview.Text, preview.Kind, raw), (saved.Speaker, saved.Text, saved.Kind, saved.RawText));
+        await _store.SetCaptureSpeakerAsync(session, saved.Id, null);
+        await _store.ResolveCaptureSpeakersAsync(session, time, time.AddSeconds(9));
+        Assert.Null(Assert.Single(await _store.GetCaptureItemsAsync(session), item => item.Sequence == 2).Speaker);
     }
 
     // @test-value v2

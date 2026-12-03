@@ -172,13 +172,15 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
             .OrderBy(x => x.Sequence).ToArray();
         var items = new List<CaptureTextItem>();
         foreach (var received in events.Where(x => x.Role == CaptureRole.Body))
-            foreach (var segment in ScenarioTextProcessor.Split(received.Text, rules))
+        {
+            var fixedLabel = _labels.FirstOrDefault(x => x.Id == received.LabelId);
+            foreach (var segment in ScenarioTextProcessor.Split(received.Text, rules, fixedLabel?.Kind))
             {
-                var label = received.LabelId is { } labelId ? _labels.FirstOrDefault(x => x.Id == labelId)
-                    : _labels.FirstOrDefault(x => x.Kind == segment.Kind);
+                var label = received.LabelId is not null ? fixedLabel : _labels.FirstOrDefault(x => x.Kind == segment.Kind);
                 items.Add(new(items.Count + 1, 0, received.Sequence, received.ReceivedAt, received.Text,
-                    segment.Start, segment.Length, label?.Id, label?.Name, label?.Kind, null, false, false, false));
+                    segment.Start, segment.Length, label?.Id, label?.Name, label?.Kind, segment.Speaker, false, false, false));
             }
+        }
         var speakers = ScenarioTextProcessor.MatchSpeakers(events, items, DateTimeOffset.UtcNow);
         return items.Select(item => speakers.TryGetValue(item.Id, out var speaker) ? item with { Speaker = speaker } : item).ToArray();
     }

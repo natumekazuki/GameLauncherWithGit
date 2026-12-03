@@ -15,6 +15,7 @@ public sealed record CaptureRules
     public CaptureSelection[] Selections { get; init; } = [];
     public bool SplitDialogue { get; init; } = true;
     public bool OutsideIsNarration { get; init; }
+    public bool SpeakerBeforeDialogue { get; init; }
     // Preserve stored user entries when saving settings; speaker matching uses the selected name source.
     public string[] Names { get; init; } = [];
 }
@@ -35,7 +36,7 @@ public sealed record CaptureSource(uint ProcessId, ulong Address, ulong Context,
 }
 public sealed record CaptureReceived(long Sequence, DateTimeOffset ReceivedAt, CaptureSource Source, string Text,
     CaptureRole Role, long? LabelId = null);
-public sealed record CaptureSegment(int Start, int Length, CaptureKind? Kind);
+public sealed record CaptureSegment(int Start, int Length, CaptureKind? Kind, string? Speaker = null);
 public sealed record CaptureManualPart(long? LabelId, string? Speaker);
 public sealed record CapturePosition(long SessionId, long Sequence, int Offset) : IComparable<CapturePosition>
 {
