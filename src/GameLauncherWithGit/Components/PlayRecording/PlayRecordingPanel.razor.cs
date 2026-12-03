@@ -15,7 +15,7 @@ public partial class PlayRecordingPanel
 
     private enum Pane { Text, Paths }
     private enum FocusTarget { FinishImpact, FinishButton, Pause, Resume, Screenshot, RangeStatus, RangeStart, RangePicker, RangeDraft, RangeEditor, Ranges, Classification, Speaker, EditButton, PathRow, Gallery, GalleryButton, Text }
-    private CaptureSpeakerField? _editSpeakerField;
+    private CaptureNameField? _editSpeakerField;
     private (FocusTarget Target, long ItemId)? _nextFocus;
     private ElementReference _finishImpact, _finishButton, _rangeStatus, _rangeDraftButton, _rangeEditorHeading,
         _startRangeButton, _editClassification, _galleryHeading, _screenshotButton;

@@ -3,34 +3,29 @@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 
-<div class="capture-speaker-field" @onkeydown="OnPickerKey" @onkeydown:stopPropagation="_open">
-    <label for="@_inputId">話者</label>
-    <div class="capture-speaker-input">
+<div class="capture-name-field" @onkeydown="OnPickerKey" @onkeydown:stopPropagation="PickerOpen">
+    <label for="@_inputId">@Label</label>
+    <div class="capture-name-input">
         <input id="@_inputId" @ref="_input" type="text" class="scenario-focus" autocomplete="off" disabled="@Disabled"
+               role="combobox" aria-autocomplete="list" aria-expanded="@(PickerOpen ? "true" : "false")"
+               aria-controls="@(_names.Length > 0 ? _listId : null)" @onkeydown="OnInputKey"
                @bind:get="Value" @bind:set="TypeAsync" @bind:event="oninput" />
         @if (_names.Length > 0)
         {
-            <button type="button" class="scenario-action" @ref="_toggle" disabled="@Disabled"
-                    aria-expanded="@(_open && VisibleNames.Length > 0 ? "true" : "false")"
-                    aria-controls="@_listId" @onclick="ToggleAll">候補</button>
+            <button type="button" class="capture-name-toggle scenario-focus" aria-label="@CandidateLabel" disabled="@Disabled"
+                    aria-expanded="@(PickerOpen ? "true" : "false")"
+                    aria-controls="@_listId" @onclick="ToggleAll"><CaptureIcon Name="Next" /></button>
         }
     </div>
     @if (_names.Length > 0)
     {
         var choices = _open ? VisibleNames : [];
-        <ul id="@_listId" @ref="_list" tabindex="-1" hidden="@(choices.Length == 0)" aria-label="話者の候補">
-            @for (var i = 0; i < choices.Length; i++)
+        <ul id="@_listId" @ref="_list" hidden="@(choices.Length == 0)" role="listbox" aria-label="@CandidateLabel">
+            @foreach (var name in choices)
             {
-                var name = choices[i];
-                <li @key="name">
-                    @if (i == 0)
-                    {
-                        <button type="button" class="scenario-action capture-speaker-option" @ref="_first" @onclick="() => ChooseAsync(name)">@name</button>
-                    }
-                    else
-                    {
-                        <button type="button" class="scenario-action capture-speaker-option" @onclick="() => ChooseAsync(name)">@name</button>
-                    }
+                <li @key="name" role="presentation">
+                    <button type="button" class="capture-name-option scenario-focus" role="option"
+                            aria-selected="@(name == Value ? "true" : "false")" @onclick="() => ChooseAsync(name)">@name</button>
                 </li>
             }
         </ul>
@@ -40,34 +35,36 @@
 @code {
     [Parameter, EditorRequired] public string Value { get; set; } = "";
     [Parameter] public EventCallback<string> ValueChanged { get; set; }
-    [Parameter, EditorRequired] public IReadOnlyList<string> Speakers { get; set; } = [];
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public IEnumerable<string> Names { get; set; } = [];
     [Parameter] public bool Disabled { get; set; }
-    [Parameter] public string ModulePath { get; set; } = "./capture-speaker.js";
+    [Parameter] public bool Web { get; set; }
 
-    public ValueTask FocusInputAsync() => _input.FocusAsync();
+    public ValueTask FocusInputAsync(bool preventScroll = false) => _input.FocusAsync(preventScroll);
 
-    private readonly string _inputId = $"capture-speaker-{Guid.NewGuid():N}";
+    private readonly string _inputId = $"capture-name-{Guid.NewGuid():N}";
     private string _listId => $"{_inputId}-options";
-    private IReadOnlyList<string>? _source;
+    private string CandidateLabel => $"{Label}の候補";
+    private IEnumerable<string>? _source;
     private string[] _names = [];
     private string _filter = "";
-    private bool _open, _focusFirst, _focusToggle;
-    private ElementReference _input, _first, _toggle, _list;
+    private bool _open, _focusFirst, _focusInput;
+    private ElementReference _input, _list;
     private IJSObjectReference? _module;
     private bool _disposed;
 
     private string[] VisibleNames => _filter.Length == 0
         ? _names : _names.Where(name => name.Contains(_filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+    private bool PickerOpen => _open && VisibleNames.Length > 0;
 
     protected override void OnParametersSet()
     {
-        if (!ReferenceEquals(_source, Speakers))
+        if (!ReferenceEquals(_source, Names))
         {
-            _source = Speakers;
-            _names = Speakers.Where(name => !string.IsNullOrWhiteSpace(name))
-                .Select(name => name.Trim()).Distinct(StringComparer.Ordinal).ToArray();
+            _source = Names;
+            _names = Names.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.Ordinal).ToArray();
         }
-        if (Disabled || _names.Length == 0) _open = _focusFirst = _focusToggle = false;
+        if (Disabled || _names.Length == 0) _open = _focusFirst = _focusInput = false;
     }
 
     private async Task TypeAsync(string value)
@@ -93,15 +90,22 @@
         await ValueChanged.InvokeAsync(name);
     }
 
+    private void OnInputKey(KeyboardEventArgs e)
+    {
+        if (e.Key != "ArrowDown" || e.IsComposing || Disabled || _names.Length == 0) return;
+        if (!_open || VisibleNames.Length == 0) _filter = "";
+        _open = _focusFirst = true;
+    }
+
     private void OnPickerKey(KeyboardEventArgs e)
     {
-        if (e.Key == "Escape" && !e.IsComposing && _open) ClosePicker();
+        if (e.Key == "Escape" && !e.IsComposing && PickerOpen) ClosePicker();
     }
 
     private void ClosePicker()
     {
         _open = _focusFirst = false;
-        _focusToggle = true;
+        _focusInput = true;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -110,10 +114,10 @@
         {
             try
             {
-                var module = await JS.InvokeAsync<IJSObjectReference>("import", ModulePath);
+                var module = await JS.InvokeAsync<IJSObjectReference>("import", Web ? "/assets/capture-name.js" : "./capture-name.js");
                 if (_disposed) { await module.DisposeAsync(); return; }
                 _module = module;
-                await module.InvokeVoidAsync("preserveComposition", _input);
+                await module.InvokeVoidAsync("watchNameField", _input);
             }
             catch (JSException) { /* 補助処理を読み込めなくても、入力欄は使える。 */ }
         }
@@ -127,17 +131,12 @@
         if (_focusFirst)
         {
             _focusFirst = false;
-            if (_open && VisibleNames.Length > 0)
-            {
-                // 詳細欄に候補一覧全体を表示してから、最初の候補へフォーカスを移す。
-                await _list.FocusAsync();
-                await _first.FocusAsync(preventScroll: true);
-            }
+            if (PickerOpen && _module is not null) await _module.InvokeVoidAsync("focusFirstOption", _list);
         }
-        else if (_focusToggle)
+        else if (_focusInput)
         {
-            _focusToggle = false;
-            if (!Disabled && _names.Length > 0) await _toggle.FocusAsync(preventScroll: true);
+            _focusInput = false;
+            if (!Disabled) await _input.FocusAsync(preventScroll: true);
         }
     }
 

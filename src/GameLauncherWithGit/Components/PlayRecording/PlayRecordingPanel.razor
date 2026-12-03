@@ -182,6 +182,7 @@
             <section class="range-editor" @key="draft" hidden="@(!draft.Open)" aria-label="区間名とタグ">
                 <h3 @ref="_rangeEditorHeading" tabindex="-1">@(_finishAfterRangeSave ? "終了前に区間を保存" : "区間名とタグ")</h3>
                 <ScenarioRangeDraftEditor Name="@draft.Name" Tags="@draft.Tags"
+                    ExistingNames="@(_ranges?.Select(range => range.Name) ?? [])" Web="true"
                     NameChanged="value => EditWorkspace(target, () => { if (ReferenceEquals(draft, _rangeDraft)) draft.Name = value; })"
                     TagsChanged="value => EditWorkspace(target, () => { if (ReferenceEquals(draft, _rangeDraft)) draft.Tags = value; })"
                     AvailableTags="_rangeTags" SuggestedTags="_speakers" Disabled="ControlsDisabled" AutoFocus="@(draft.AutoFocus && draft.Open)"
@@ -357,7 +358,7 @@
                 @foreach (var label in LabelChoices) { <option value="@label.Id">@ClassificationName(label.Kind, label.Name)</option> }
             </select>
         </label>
-        <CaptureSpeakerField @key="item" @ref="_editSpeakerField" Value="@_editSpeaker" Speakers="_speakers" ModulePath="/assets/capture-speaker.js" Disabled="@(_busy || EditingNarration)"
+        <CaptureNameField @key="item" @ref="_editSpeakerField" Label="話者" Value="@_editSpeaker" Names="_speakers" Web="true" Disabled="@(_busy || EditingNarration)"
             ValueChanged="value => EditWorkspace(target, () => { if (ReferenceEquals(item, _editItem) && !EditingNarration) _editSpeaker = value; })" />
         <div class="play-actions">
             <button type="button" class="scenario-action" disabled="@_busy" @onclick="() => EditWorkspace(target, CloseTextEditor)">取消</button>

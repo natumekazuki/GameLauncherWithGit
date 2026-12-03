@@ -241,30 +241,28 @@
     inline-size: 2.75rem;
 }
 .scenario-range-frame-edit { display: grid; gap: .55rem; padding: .6rem; }
+.scenario-range-toolbar {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: var(--scenario-surface);
+    border-block-end: 1px solid var(--scenario-border);
+}
+.scenario-range-toolbar .scenario-range-frame-fields {
+    max-block-size: min(40dvh, 16rem);
+    overflow: auto;
+}
 .scenario-range-frame-fields > summary { padding: .25rem 0; cursor: pointer; }
 .scenario-range-frame-fields[open] > summary { margin-block-end: .5rem; }
-.scenario-range-frame-edit .scenario-range-name {
-    display: grid;
-    gap: .3rem;
-}
-.scenario-range-frame-edit .scenario-range-name input {
-    background: var(--scenario-input);
-    color: var(--scenario-text);
-    border: 1px solid var(--scenario-border);
-    border-radius: .4rem;
-    padding: .5rem;
-    min-inline-size: 0;
-    inline-size: 100%;
-}
 .scenario-range-edge {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: .45rem;
-    inline-size: 100%;
     min-block-size: 2.75rem;
-    border: 0;
-    border-block: 1px solid var(--scenario-border);
+    padding-inline: .6rem;
+    border: 1px solid var(--scenario-border);
+    border-radius: .4rem;
     color: var(--scenario-text);
     background: var(--scenario-selected);
     font: inherit;

@@ -21,7 +21,6 @@
 .capture-page [aria-pressed=true]:not(.scenario-action) { border-color:#8db8ff; background:var(--scenario-selected); }
 button:not(.scenario-action):not(.scenario-focus):focus-visible,input:not(.scenario-focus):focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible,.capture-feed:focus-visible { outline:var(--scenario-focus); outline-offset:var(--scenario-focus-offset); }
 .capture-dialog ::deep .scenario-range-draft-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:.5rem; }
-.capture-dialog ::deep .scenario-range-name input,.capture-detail-pane ::deep .scenario-range-name input { background:var(--scenario-input); color:var(--scenario-text); border:1px solid var(--scenario-border); border-radius:5px; padding:.5rem; min-width:0; width:100%; }
 .capture-text-workspace[hidden],.capture-flow-workspace[hidden],.capture-flow-graph[hidden] { display:none; }
 .capture-warning { color:#f0c98a; }
 .capture-content { min-width:0; display:flex; flex-direction:column; flex:1; }
@@ -91,7 +90,8 @@ input[type=checkbox] { width:1rem; height:1rem; margin:0; accent-color:#85b4ff; 
 .capture-page .capture-row-select:disabled { opacity:1; cursor:default; }
 .capture-row-select:hover:not(:disabled) { color:#d2e5ff; }
 .capture-row-menu { position:fixed; inset:auto; margin:0; max-inline-size:calc(100vw - 1rem); padding:.35rem; border:1px solid var(--scenario-border); border-radius:6px; background:var(--scenario-surface); color:var(--scenario-text); }
-.capture-row-menu > button { min-inline-size:5rem; }
+.capture-row-menu > button { display:flex; width:100%; justify-content:flex-start; min-inline-size:5rem; }
+.capture-row-menu > button[hidden] { display:none; }
 .capture-row-edge { display:flex; justify-content:end; gap:.4rem; margin-top:.35rem; }
 .capture-action-popover { position:fixed; inset:0; margin:auto; width:min(25rem,calc(100% - 2rem)); max-height:calc(100% - 2rem); overflow:auto; padding:1rem; border:1px solid #62758e; border-radius:.65rem; background:#152238; color:#e6edf7; box-shadow:0 8px 32px #0008; }
 .capture-action-popover h3 { margin:0 0 .5rem; font-size:1rem; }

@@ -3,11 +3,10 @@
 @inject IJSRuntime JS
 
 <div class="scenario-range-feed" @ref="_feed" tabindex="-1" @onkeydown="CancelOnEscape">
-    @if (_edit is not null && !_frames.Any(frame => frame.Range?.Id == _edit.Range.Id))
+    @if (_edit is { } activeEdit)
     {
-        <section class="scenario-range-frame" aria-label="@RangeName(_edit.Range)">
-            <strong>@RangeName(_edit.Range)</strong>
-            @Editor(_edit)
+        <section class="scenario-range-toolbar" aria-label="@RangeName(activeEdit.Range)">
+            @Editor(activeEdit)
         </section>
     }
     @foreach (var frame in _frames)
@@ -28,13 +27,7 @@
                                 @onclick="() => BeginEdit(range)"><CaptureIcon Name="Edit" /></button>
                     }
                 </header>
-                @if (edit is not null)
-                {
-                    @Editor(edit)
-                    @Edge(true)
-                }
                 @foreach (var row in frame.Rows) { @RenderRow(row) }
-                @if (edit is not null) { @Edge(false) }
             </section>
         }
         else
@@ -159,9 +152,12 @@
             <details class="scenario-range-frame-fields">
                 <summary class="scenario-focus">名前・タグ</summary>
                 <CaptureRangeFields @bind-Name="edit.Name" @bind-Tags="edit.Tags"
+                                    ExistingNames="@(Ranges.Select(range => range.Name))" Web="Web"
                                     AvailableTags="AvailableTags" SuggestedTags="SuggestedTags" Disabled="Disabled" />
             </details>
             <div class="scenario-range-frame-actions">
+                @Edge(true)
+                @Edge(false)
                 <button type="button" class="scenario-action scenario-action--primary" disabled="@(Disabled || string.IsNullOrWhiteSpace(edit.Name))"
                         @onclick="() => SaveAsync(edit)">保存</button>
                 <button type="button" class="scenario-action" disabled="@Disabled" @onclick="CancelEdit">取消</button>

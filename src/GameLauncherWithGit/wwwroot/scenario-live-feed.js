@@ -99,5 +99,5 @@ export function focusRangeControl(element, rangeId, edge) {
     const control = edge
         ? element.querySelector(`[data-scenario-range-id="${rangeId}"][data-scenario-range-edge="${edge}"]`)
         : element.querySelector(`[data-scenario-range-edit="${rangeId}"]`);
-    (control ?? element).focus({ preventScroll: !edge });
+    (control ?? element).focus({ preventScroll: true });
 }

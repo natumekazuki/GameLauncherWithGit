@@ -380,7 +380,7 @@
                             <div class="capture-row-edge">
                                 <button class="secondary-button capture-icon-button" title="ここから" aria-label="ここから" aria-pressed="@(row.Text.StartPosition == _rangeFirst?.StartPosition ? "true" : "false")" @onclick="() => AtScope(displayedScope, () => PickRangeStart(row.Text))" disabled="@_busy"><CaptureIcon Name="Start" /></button>
                                 <button class="secondary-button capture-icon-button" title="ここまで" aria-label="ここまで" aria-pressed="@(row.Text.EndPosition == _rangeLast?.EndPosition ? "true" : "false")" @onclick="() => AtScope(displayedScope, () => PickRangeEnd(row.Text))" disabled="@_busy"><CaptureIcon Name="End" /></button>
-                                @if (ViewingLiveRecord && (_snapshot.Recording || _snapshot.Paused))
+                                @if (RowRangeAction(row.Text) == "start")
                                 {
                                     <button class="secondary-button capture-icon-button" title="この本文から区間を開始" aria-label="この本文から区間を開始"
                                         @onclick="() => AtScopeAsync(displayedScope, () => StartLiveRangeFromRowAsync(displayedLive, row.Text))" disabled="@_busy"><CaptureIcon Name="Live" /></button>
@@ -397,7 +397,7 @@
                                 </label>
                             }
                             <button id="@RowDetailId(row.Text)" type="button" class="capture-row-reading capture-row-select scenario-focus"
-                                data-capture-row="@item.Id" aria-haspopup="menu"
+                                data-capture-row="@item.Id" data-capture-row-offset="@row.Text.Start" data-capture-row-range="@RowRangeAction(row.Text)" aria-haspopup="menu"
                                 aria-pressed="@(detailsSelected ? "true" : "false")" @onclick="() => AtScopeAsync(displayedScope, () => OpenRowDetailAsync(row.Text))" disabled="@_busy">
                                 <CaptureRowSpeaker Item="item" />
                                 <span>@row.Text.Text</span>
@@ -409,7 +409,9 @@
                 </CaptureRangeFeed>
             </div>
             <div class="capture-row-menu" @ref="_rowMenu" popover="manual" role="menu" aria-label="本文行の操作">
-                <button type="button" class="scenario-action capture-danger" role="menuitem" data-capture-row-delete>削除</button>
+                <button type="button" class="scenario-action" role="menuitem" data-capture-row-action="start" hidden>ここから区間を開始</button>
+                <button type="button" class="scenario-action" role="menuitem" data-capture-row-action="assign" hidden>区間割り当て</button>
+                <button type="button" class="scenario-action capture-danger" role="menuitem" data-capture-row-action="delete">削除</button>
             </div>
             @if (_detailItem is { } detail && _detailKey is { } key)
             {
@@ -439,7 +441,7 @@
                                         <option value="@label.Id">@ClassificationChoiceName(label)</option>
                                     }
                                 </select></label>
-                                <CaptureSpeakerField @key="editedItem" @ref="_correctionSpeaker" Value="@_editSpeaker" Speakers="_gameSpeakers"
+                                <CaptureNameField @key="editedItem" @ref="_correctionSpeaker" Label="話者" Value="@_editSpeaker" Names="_gameSpeakers"
                                     ValueChanged="value => EditDetailSpeaker(key, editedItem, value)" Disabled="@(_busy || IsNarration(_editLabel))" />
                                 <div class="capture-detail-actions">
                                     <button type="button" class="scenario-action" @onclick="DiscardCorrection" disabled="@_busy">取消</button>
@@ -517,6 +519,7 @@
                             @foreach (var range in _ranges) { <option value="@range.Id">@RangeName(range)</option> }
                         </select>
                         <CaptureRangeFields @bind-Name="_managedRangeName" @bind-Tags="_managedRangeTags"
+                            ExistingNames="@(_ranges.Select(range => range.Name))"
                             AvailableTags="AvailableRangeTags" SuggestedTags="_gameSpeakers" Disabled="_busy" />
                         <div class="capture-history-actions">
                             <button class="secondary-button capture-text-button" @onclick="() => AtScopeAsync(displayedScope, () => SaveManagedRangeAsync(displayedProfile))" disabled="@_busy"><CaptureIcon Name="Check" />名前とタグを保存</button>
@@ -572,7 +575,7 @@
                 <p>区間「@ManagedRangeDisplayName」を削除します。</p>
                 <p>区間と場面・タグとの関連だけを削除します。本文・画像・手動場面・接続・作品タグは残ります。区間の削除は元に戻せません。</p>
             }
-            @if (_historyDialog is HistoryDialog.DeleteRow or HistoryDialog.DeleteSelected or HistoryDialog.Clear && HistoryCaptureActive)
+            @if ((_historyDialog is HistoryDialog.DeleteSelected or HistoryDialog.Clear) && HistoryCaptureActive)
             {
                 <div class="capture-history-section" role="status">
                     <p>このゲームは取得中です。削除するには取得を停止してください。ゲーム自体は終了しません。</p>
@@ -587,7 +590,7 @@
             <button class="secondary-button" @onclick="CloseEditors" disabled="@_busy">@(_historyDialog == HistoryDialog.Manage ? "閉じる" : "キャンセル")</button>
             @if (_historyDialog != HistoryDialog.Manage)
             {
-                <button class="secondary-button capture-text-button capture-danger" @onclick="() => AtScopeAsync(displayedScope, () => ConfirmDisplayedHistoryDeletionAsync(displayedRowDeletion, displayedImageDeletion, displayedProfile))" disabled="@(_busy || (_historyDialog is not (HistoryDialog.DeleteRange or HistoryDialog.DeleteImage) && HistoryCaptureActive))"><CaptureIcon Name="Trash" />@(_historyDialog == HistoryDialog.Clear ? "全履歴を消去" : "削除する")</button>
+                <button class="secondary-button capture-text-button capture-danger" @onclick="() => AtScopeAsync(displayedScope, () => ConfirmDisplayedHistoryDeletionAsync(displayedRowDeletion, displayedImageDeletion, displayedProfile))" disabled="@(_busy || ((_historyDialog is HistoryDialog.DeleteSelected or HistoryDialog.Clear) && HistoryCaptureActive))"><CaptureIcon Name="Trash" />@(_historyDialog == HistoryDialog.Clear ? "全履歴を消去" : "削除する")</button>
             }
         </footer>
     </section></div>
@@ -618,6 +621,7 @@
     <div class="modal-backdrop"><section id="capture-editor" class="capture-dialog" role="dialog" aria-modal="true" aria-labelledby="capture-range-title">
         <header class="capture-dialog-header"><h2 id="capture-range-title">@(_finishTarget is null ? "区間" : "保存して記録を終了")</h2>@DialogFailure("区間の操作失敗")</header>
         <ScenarioRangeDraftEditor @key="displayedDraft" Name="@_rangeName" NameChanged="name => UpdateRangeDraft(displayedDraft, () => _rangeName = name)"
+            ExistingNames="@(_ranges.Select(range => range.Name))"
             Tags="_rangeTags" TagsChanged="tags => UpdateRangeDraft(displayedDraft, () => _rangeTags = tags)"
             AvailableTags="AvailableRangeTags" SuggestedTags="_gameSpeakers" Disabled="_busy"
             Save="() => AtScopeAsync(displayedScope, () => SaveRangeAsync(displayedDraft.Live ? displayedLive : displayedDraftTarget, displayedDraft))"
@@ -1456,7 +1460,7 @@
                 throw new CaptureRangeConflictException("正式記録中の作品・記録先にある本文を選んでください。");
             if (_rangeSelection is not null)
                 throw new CaptureRangeConflictException("区間草稿を保存または取り消してください。");
-            await RecordingOperations.StartDesktopRangeAsync(expected, await FindOccurrenceItemAsync(_recordId, item.StartPosition));
+            await RecordingOperations.StartDesktopRangeAsync(expected, item);
             _snapshot = CaptureService.Snapshot;
             ClearTextRange();
         }, failureLabel: "本文からの区間開始失敗");

@@ -24,7 +24,7 @@ public partial class Capture
     private bool _correctionOpen;
     private bool? _focusCorrectionSpeaker;
     private ElementReference _detailHost, _correctionClassification;
-    private CaptureSpeakerField? _correctionSpeaker;
+    private CaptureNameField? _correctionSpeaker;
 
     /// <summary>確認操作のため、表示中だった添付・元の本文出現・作業対象を固定する。</summary>
     private sealed record DetailImageDeletion(DisplayedScope Scope, CaptureOccurrenceKey Occurrence,

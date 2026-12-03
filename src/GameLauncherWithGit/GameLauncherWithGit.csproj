@@ -69,7 +69,7 @@
         <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
         <EmbeddedResource Include="wwwroot\css\scenario-shared.css" LogicalName="PlayRecordingWeb.scenario-shared.css" />
         <EmbeddedResource Include="wwwroot\scenario-live-feed.js" LogicalName="PlayRecordingWeb.scenario-live-feed.js" />
-        <EmbeddedResource Include="wwwroot\capture-speaker.js" LogicalName="PlayRecordingWeb.capture-speaker.js" />
+        <EmbeddedResource Include="wwwroot\capture-name.js" LogicalName="PlayRecordingWeb.capture-name.js" />
         <EmbeddedResource Include="wwwroot\scenario-flow.js" LogicalName="PlayRecordingWeb.scenario-flow.js" />
         <None Include="Resources\TrayIcon\*.ico" CopyToOutputDirectory="PreserveNewest" Link="TrayIcon\%(Filename)%(Extension)" />
         <None Include="..\..\artifacts\luna-native\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="Luna\%(Filename)%(Extension)" />
@@ -91,8 +91,8 @@
         <ItemGroup>
             <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\CaptureTagsEditor.razor.rz.scp.css"
                               LogicalName="PlayRecordingWeb.capture-tags.css" />
-            <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\CaptureSpeakerField.razor.rz.scp.css"
-                              LogicalName="PlayRecordingWeb.capture-speaker.css" />
+            <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\CaptureNameField.razor.rz.scp.css"
+                              LogicalName="PlayRecordingWeb.capture-name.css" />
             <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\ScenarioFlowView.razor.rz.scp.css"
                               LogicalName="PlayRecordingWeb.scenario-flow.css" />
             <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\ScenarioFlowRangeView.razor.rz.scp.css"
