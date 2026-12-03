@@ -1,3 +1,4 @@
+using System.Globalization;
 using GameLauncherWithGit.Application.Models;
 using GameLauncherWithGit.Infrastructure.Abstractions;
 
@@ -11,6 +12,48 @@ public sealed record ScenarioFlowRangePage(
 public static class ScenarioFlowRangeReader
 {
     private const int PageSize = 40;
+
+    internal static Func<ScenarioRangeFlowNode, string[]?> CreateTextReader(ScenarioMaterialSnapshot snapshot)
+    {
+        var contents = snapshot.Contents.ToDictionary(content => content.Id, content => content.Text);
+        var ranges = snapshot.Ranges.ToDictionary(range => range.Id, range => new ScenarioRangeFlowSource(range.Start, range.End));
+        var rows = snapshot.Occurrences.Select(occurrence =>
+        {
+            var source = occurrence.Source;
+            var start = new CapturePosition(source.SessionId, source.ReceiveSequence, source.StartUtf16);
+            return (Start: start, End: start with { Offset = start.Offset + source.LengthUtf16 }, Text: contents[occurrence.ContentId]);
+        }).OrderBy(row => row.Start).ToArray();
+        var ends = rows.Select(row => row.End).ToArray();
+
+        return node =>
+        {
+            var sources = node.ReadSources;
+            if (node.SavedRangeId is { } id && node.Sources.Count == 0)
+            {
+                if (!ranges.TryGetValue(id.ToString(CultureInfo.InvariantCulture), out var saved)) return null;
+                sources = [saved];
+            }
+            string[]? text = null;
+            foreach (var source in sources)
+            {
+                var index = Array.BinarySearch(ends, source.Start);
+                index = index < 0 ? ~index : index + 1;
+                if (index == rows.Length || rows[index].Start.CompareTo(source.Start) > 0) return null;
+                var body = new List<string>();
+                for (; index < rows.Length && rows[index].Start.CompareTo(source.End) < 0; index++)
+                {
+                    var (start, end, line) = rows[index];
+                    var from = start.CompareTo(source.Start) < 0 ? source.Start.Offset : start.Offset;
+                    var to = end.CompareTo(source.End) > 0 ? source.End.Offset : end.Offset;
+                    body.Add(line[(from - start.Offset)..(to - start.Offset)]);
+                }
+                if (body.Count == 0 || ends[index - 1].CompareTo(source.End) < 0) return null;
+                if (text is not null && !body.SequenceEqual(text, StringComparer.Ordinal)) return null;
+                text ??= body.ToArray();
+            }
+            return text;
+        };
+    }
 
     public static Task<ScenarioFlowRangePage> ReadAsync(IScenarioCaptureStore capture,
         IScenarioScreenshotStore screenshots, long recordId, ScenarioRangeFlowNode node, int offset) =>

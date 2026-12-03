@@ -43,7 +43,7 @@
                                     <button type="button" class="scenario-action scenario-action--primary" @ref="_editAction" @onclick="SaveAsync" disabled="@_busy">保存</button>
                                     break;
                                 case EditMode.MergeSelection:
-                                    <button type="button" class="scenario-action" disabled="@(_mergeFrom.Count == 0 || _mergeTo.Count == 0 || _busy)" @onclick="PreviewAsync">プレビュー</button>
+                                    <button type="button" class="scenario-action" disabled="@(!CanPreviewMerge || _busy)" @onclick="PreviewAsync">プレビュー</button>
                                     break;
                             }
                             @if (_mode == EditMode.MergePreview)
@@ -52,13 +52,13 @@
                             }
                             <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
                         </div>
-                        @if (_mode == EditMode.MergeSelection && _mergeFrom.Count + _mergeTo.Count > 1)
+                        @if (_mode == EditMode.MergeSelection && _mergeNodes.Count > 1)
                         {
                             <div class="flow-merge-roles">
-                                @foreach (var id in _mergeFrom.Keys.Concat(_mergeTo.Keys))
+                                @foreach (var selection in _mergeNodes)
                                 {
-                                    <button type="button" class="scenario-action" disabled="@_busy" @onclick="() => SwapMergeRole(id)">
-                                        @(_mergeFrom.ContainsKey(id) ? "元：" : "先：")@NodeLabel(id)
+                                    <button @key="selection.Id" type="button" class="scenario-action" disabled="@_busy" @onclick="() => SwapMergeRole(selection.Id)">
+                                        @(selection.From ? "元：" : "先：")@selection.Label
                                     </button>
                                 }
                             </div>
@@ -139,7 +139,7 @@
                                     <button type="button" class="flow-node-tool scenario-focus" title="ここから接続" aria-label="@($"{node.Name}から接続")"
                                             data-flow-link-id="@node.Id" disabled="@(_busy || _draft is not null)" @onclick="() => BeginConnection(node.Id)"><CaptureIcon Name="Link" /></button>
                                     <button type="button" class="flow-node-tool scenario-focus" title="マージに選ぶ" aria-label="@($"{node.Name}をマージに選ぶ")"
-                                            aria-pressed="@(_mergeFrom.ContainsKey(node.Id) || _mergeTo.ContainsKey(node.Id) ? "true" : "false")"
+                                            aria-pressed="@(_mergeNodes.Any(selection => selection.Id == node.Id) ? "true" : "false")"
                                             disabled="@(_busy || _draft is not null)" @onclick="() => ToggleMergeNode(node.Id)"><CaptureIcon Name="Join" /></button>
                                 }
                             </div>

@@ -32,6 +32,7 @@ public partial class PlayRecordingPanel
     private bool _detailCopySucceeded;
     private long? _selectedItemId;
     private ScenarioRangeFlowGraph? _graph;
+    private Func<ScenarioRangeFlowNode, string[]?>? _readFlowText;
     private bool _matchingComplete;
     private ScenarioSceneFlowSnapshot? _sceneFlow;
     private bool _savedScenesOpen;

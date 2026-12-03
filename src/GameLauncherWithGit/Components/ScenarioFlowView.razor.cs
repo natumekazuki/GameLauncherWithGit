@@ -19,6 +19,7 @@ public partial class ScenarioFlowView
 
     [Parameter, EditorRequired] public ScenarioRangeFlowGraph Graph { get; set; } = new([], [], []);
     [Parameter] public bool MatchingComplete { get; set; }
+    [Parameter, EditorRequired] public Func<ScenarioRangeFlowNode, string[]?>? ReadText { get; set; }
     [Parameter, EditorRequired] public Func<ScenarioRangeFlowNode, int, Task<ScenarioFlowRangePage>> LoadRangePage { get; set; } = default!;
     [Parameter, EditorRequired] public Func<CaptureEventKey, string, Task<byte[]>> ReadRangeImage { get; set; } = default!;
     [Parameter] public string ModulePath { get; set; } = "./scenario-flow.js";
@@ -33,7 +34,8 @@ public partial class ScenarioFlowView
     private EditMode _mode;
     private string? _fromId, _editError;
     private ScenarioRangeFlowEdge? _edge;
-    private readonly Dictionary<string, string> _mergeFrom = [], _mergeTo = [];
+    private readonly List<(string Id, string Label, bool From)> _mergeNodes = [];
+    private bool CanPreviewMerge => _mergeNodes.Any(node => node.From) && _mergeNodes.Any(node => !node.From);
     private bool _remove, _busy, _focusEditAction, _focusViewport;
     private string? _revealId;
     private ElementReference _root, _editAction, _viewport;
@@ -69,10 +71,9 @@ public partial class ScenarioFlowView
         {
             if (_edge is { } edge) return EdgeLabel(edge);
             if (_fromId is { } from) return NodeLabel(from);
-            if (_mergeFrom.Count == 0) return null;
-
-            var sources = string.Join("、", _mergeFrom.Values);
-            return _mergeTo.Count == 0 ? sources : $"{sources} → {string.Join("、", _mergeTo.Values)}";
+            var sources = string.Join("、", _mergeNodes.Where(node => node.From).Select(node => node.Label));
+            var targets = string.Join("、", _mergeNodes.Where(node => !node.From).Select(node => node.Label));
+            return sources.Length == 0 ? targets : targets.Length == 0 ? sources : $"{sources} → {targets}";
         }
     }
 
@@ -143,15 +144,18 @@ public partial class ScenarioFlowView
     private void ToggleMergeNode(string id)
     {
         if (_mode != EditMode.MergeSelection) ResetEdit();
-        if (!_mergeFrom.Remove(id) && !_mergeTo.Remove(id))
-            (_mergeFrom.Count == 0 ? _mergeFrom : _mergeTo).Add(id, NodeLabel(id));
-        _mode = _mergeFrom.Count + _mergeTo.Count == 0 ? EditMode.None : EditMode.MergeSelection;
+        var index = _mergeNodes.FindIndex(node => node.Id == id);
+        if (index >= 0) _mergeNodes.RemoveAt(index);
+        else _mergeNodes.Add((id, NodeLabel(id), !_mergeNodes.Any(node => node.From)));
+        _mode = _mergeNodes.Count == 0 ? EditMode.None : EditMode.MergeSelection;
     }
 
     private void SwapMergeRole(string id)
     {
-        if (_mergeFrom.Remove(id, out var from)) _mergeTo.Add(id, from);
-        else if (_mergeTo.Remove(id, out var to)) _mergeFrom.Add(id, to);
+        var index = _mergeNodes.FindIndex(node => node.Id == id);
+        if (index < 0) return;
+        var node = _mergeNodes[index];
+        _mergeNodes[index] = (node.Id, node.Label, !node.From);
     }
 
     private void SelectEdge(ScenarioRangeFlowEdge edge)
@@ -202,7 +206,8 @@ public partial class ScenarioFlowView
         try
         {
             var current = Current;
-            var result = await PreviewMerge(current, new(_mergeFrom.Keys.ToArray(), _mergeTo.Keys.ToArray()));
+            var result = await PreviewMerge(current, new(_mergeNodes.Where(node => node.From).Select(node => node.Id).ToArray(),
+                _mergeNodes.Where(node => !node.From).Select(node => node.Id).ToArray()));
             if (!ReferenceEquals(current, Current)) return;
             _draft = result;
             _mode = EditMode.MergePreview;
@@ -223,7 +228,7 @@ public partial class ScenarioFlowView
             var graph = await CommitDiagram(_draft!);
             if (Graph.Version is { } latest && graph.Version is { } saved && latest.Observation.CaptureGameId != saved.Observation.CaptureGameId)
                 return;
-            _current = graph;
+            _laidOutGraph = _current = graph;
             ResetEdit();
             Layout();
             _focusViewport = true;
@@ -260,13 +265,12 @@ public partial class ScenarioFlowView
         _edge = null;
         _draft = null;
         _remove = false;
-        _mergeFrom.Clear();
-        _mergeTo.Clear();
+        _mergeNodes.Clear();
     }
 
     private string? NodeSelection(string id) =>
-        _mergeFrom.ContainsKey(id) || _fromId == id || _edge?.FromId == id ? "flow-node-from" :
-        _mergeTo.ContainsKey(id) || _edge?.ToId == id ? "flow-node-to" : null;
+        _mergeNodes.Any(node => node.Id == id && node.From) || _fromId == id || _edge?.FromId == id ? "flow-node-from" :
+        _mergeNodes.Any(node => node.Id == id) || _edge?.ToId == id ? "flow-node-to" : null;
 
     private string EdgeLabel(ScenarioRangeFlowEdge edge) => $"{NodeLabel(edge.FromId)} → {NodeLabel(edge.ToId)}";
 
@@ -341,20 +345,33 @@ public partial class ScenarioFlowView
             }
         }
 
-        foreach (var node in _nodes) _numbers[node.Id] = (levels[order[node.Id]] + 1).ToString();
-        foreach (var (id, ends) in outgoing)
+        var bands = diagram.Charts.Select(chart => chart.NodeIds.GroupBy(id => levels[order[id]]).OrderBy(row => row.Key).ToArray())
+            .Where(band => band.Length > 0).ToArray();
+        var peers = bands.SelectMany(band => band).SelectMany(row => row.Select(id => (Id: id, Row: row)))
+            .ToDictionary(entry => entry.Id, entry => entry.Row);
+        var bodies = new Dictionary<string, string[]?>();
+        string[]? Body(string id)
         {
-            var branches = ends.Where(edge => !returns.Contains(edge)).ToArray();
-            if (branches.Length < 2) continue;
-            for (var i = 0; i < branches.Length; i++)
+            if (!bodies.TryGetValue(id, out var body)) bodies[id] = body = ReadText?.Invoke(nodesById[id]);
+            return body;
+        }
+        foreach (var node in _nodes) _numbers[node.Id] = (levels[order[node.Id]] + 1).ToString();
+        foreach (var ends in outgoing.Values)
+        foreach (var branchRow in ends.Where(edge => !returns.Contains(edge)).Select(edge => edge.ToId)
+                     .GroupBy(id => levels[order[id]]).Where(group => group.Count() > 1))
+        {
+            var known = branchRow.Select(id => (Id: id, Text: Body(id))).Where(branch => branch.Text is not null).ToArray();
+            var letter = 0;
+            foreach (var (id, body) in known)
             {
-                var target = branches[i].ToId;
-                if (incoming[order[target]] == 1) _numbers[target] = $"{levels[order[id]] + 2}{BranchLetter(i)}";
+                if (incoming[order[id]] != 1 ||
+                    !known.Any(other => !body!.SequenceEqual(other.Text!, StringComparer.Ordinal)) ||
+                    peers[id].Any(other => other != id && Body(other) is { } text && body!.SequenceEqual(text, StringComparer.Ordinal)))
+                    continue;
+                _numbers[id] = $"{branchRow.Key + 1}{BranchLetter(letter++)}";
             }
         }
 
-        var bands = diagram.Charts.Select(chart => chart.NodeIds.GroupBy(id => levels[order[id]]).OrderBy(row => row.Key).ToArray())
-            .Where(band => band.Length > 0).ToArray();
         var columns = bands.SelectMany(band => band).Max(row => row.Count());
         _canvasWidth = Margin * 2 + (columns - 1) * ColumnStep + NodeWidth;
         var top = Margin;

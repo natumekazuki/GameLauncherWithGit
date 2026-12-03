@@ -389,7 +389,7 @@
         {
             var hidden = _pathsLoading || _pathsNeedReload || _pathsError;
             <div hidden="@hidden" inert="@(_busy || hidden)">
-                <ScenarioFlowView @key="target.Workspace" Graph="graph" MatchingComplete="_matchingComplete" ModulePath="/assets/scenario-flow.js"
+                <ScenarioFlowView @key="target.Workspace" Graph="graph" MatchingComplete="_matchingComplete" ReadText="_readFlowText" ModulePath="/assets/scenario-flow.js"
                     LoadRangePage="(node, offset) => UseAsync(target, game => Operations.GetFlowRangePageAsync(game, target.Recording, node, offset))"
                     ReadRangeImage="(key, imageId) => UseAsync(target, game => Operations.ReadScreenshotAsync(game, target.Recording, key, imageId))"
                     CommitDiagram="diagram => SaveFlowAsync(target, diagram)"

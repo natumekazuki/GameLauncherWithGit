@@ -9,6 +9,7 @@ public partial class Capture
 {
     private const string UnregisteredTextChoice = "unregistered";
     private ScenarioRangeFlowGraph? _flowGraph;
+    private Func<ScenarioRangeFlowNode, string[]?>? _readFlowText;
     private bool _flowOpen, _flowMatchingComplete, _flowLoading, _flowNeedsReload;
     private string? _flowReadError;
     private double? _textTopBeforeFlow, _restoreFlowTextTop;
@@ -38,10 +39,11 @@ public partial class Capture
         try
         {
             var material = await Task.Run(() => MaterialReader.GetScenarioMaterialAsync(expected.RecordId, new()));
-            var graph = await RecordingOperations.ReadDesktopFlowDiagramAsync(material);
+            var flow = await RecordingOperations.ReadDesktopFlowDiagramAsync(material);
             if (!await CanPublishAsync(expected)) return;
-            _flowGraph = graph;
-            _flowMatchingComplete = material.MatchingComplete;
+            _flowGraph = flow.Graph;
+            _flowMatchingComplete = flow.MatchingComplete;
+            _readFlowText = flow.ReadText;
             _flowNeedsReload = false;
         }
         catch (Exception ex) when (!_stop.IsCancellationRequested)

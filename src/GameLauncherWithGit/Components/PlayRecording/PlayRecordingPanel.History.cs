@@ -191,6 +191,7 @@ public partial class PlayRecordingPanel
                 if (!IsCurrentRead()) return;
                 _graph = flow.Graph;
                 _matchingComplete = flow.MatchingComplete;
+                _readFlowText = flow.ReadText;
             }, () =>
             {
                 if (IsCurrentRead()) _pathsError = true;
@@ -216,6 +217,7 @@ public partial class PlayRecordingPanel
     {
         _flowReadOrder++;
         _graph = null;
+        _readFlowText = null;
         _matchingComplete = _pathsError = _pathsLoading = _pathsNeedReload = false;
     }
 

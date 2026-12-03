@@ -297,7 +297,7 @@
                 @if (_flowGraph is not null)
                 {
                     <div class="capture-flow-graph" hidden="@(_flowLoading || _flowReadError is not null)" inert="@(!_flowOpen || _flowLoading || _flowReadError is not null)">
-                        <ScenarioFlowView @key="displayedScope" Graph="_flowGraph" MatchingComplete="_flowMatchingComplete"
+                        <ScenarioFlowView @key="displayedScope" Graph="_flowGraph" MatchingComplete="_flowMatchingComplete" ReadText="_readFlowText"
                             LoadRangePage="(node, offset) => InFlowScopeAsync(displayedScope, record => ScenarioFlowRangeReader.ReadAsync(Store, ScreenshotStore, record, node, offset))"
                             ReadRangeImage="(key, imageId) => InFlowScopeAsync(displayedScope, record => ScreenshotStore.ReadEventScreenshotPngAsync(record, key, imageId))"
                             CommitDiagram="diagram => SaveFlowAsync(displayedScope, displayedProfile, diagram)"

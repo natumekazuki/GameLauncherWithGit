@@ -244,6 +244,26 @@ public sealed class ScenarioRangeFlowStoreTests : IAsyncLifetime
         Assert.Equal(24, (await _store.GetGameCaptureItemsAsync(record)).Count);
     }
 
+    [Fact]
+    public async Task TextComparisonUsesTheWholeClippedBodyOfEachRange()
+    {
+        var record = await CreateRecordAsync("numbering");
+        var a = await AppendTraceAsync(record, ["左🌱駅へ", "橋を渡る右"]);
+        var b = await AppendTraceAsync(record, ["先🌱駅へ", "橋を渡る先"]);
+        var c = await AppendTraceAsync(record, ["先🌱駅へ", "丘を越える"]);
+        foreach (var session in new[] { a, b, c })
+            await _store.SaveCaptureRangeAsync(record, "駅前", new(session, 1, 1), new(session, 2, "橋を渡る".Length));
+
+        var material = await _store.GetScenarioMaterialAsync(record, new());
+        var graph = await _store.ReadScenarioFlowDiagramAsync(material);
+        var nodes = graph.Nodes.Where(node => node.SavedRangeId is not null).ToDictionary(node => node.Start.SessionId);
+        var read = ScenarioFlowRangeReader.CreateTextReader(material);
+        Assert.Equal(new[] { "🌱駅へ", "橋を渡る" }, read(nodes[a]));
+        Assert.Equal(read(nodes[a]), read(nodes[b]));
+        Assert.Equal(new[] { "🌱駅へ", "丘を越え" }, read(nodes[c]));
+        Assert.Null(read(nodes[a] with { SavedRangeId = null, End = new(a, 3, 0) }));
+    }
+
     /// <summary>Registers a synthetic record without launching an executable or opening a repository.</summary>
     private async Task<long> CreateRecordAsync(string gameId)
     {
