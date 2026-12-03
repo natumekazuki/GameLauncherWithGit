@@ -1,4 +1,4 @@
-.capture-name-field { position:relative; display:grid; gap:.4rem; min-width:0; }
+.capture-name-field { display:grid; gap:.4rem; min-width:0; }
 .capture-name-input {
     display:flex; min-width:0; align-items:stretch;
     border:1px solid var(--scenario-border); border-radius:.32rem; background:var(--scenario-input);
@@ -19,9 +19,9 @@
 .capture-name-toggle:hover:not(:disabled), .capture-name-option:hover, .capture-name-option[aria-selected="true"] {
     background:var(--scenario-surface-raised, var(--scenario-border));
 }
-.capture-name-field ul {
-    position:absolute; inset-block-start:100%; inset-inline:0; z-index:1;
-    list-style:none; margin:0; padding:.3rem; max-height:9rem; overflow:auto;
+.capture-name-field ul[popover] {
+    position:fixed; inset:auto; box-sizing:border-box;
+    list-style:none; margin:0; padding:.3rem; overflow-y:auto; overscroll-behavior:contain;
     border:1px solid var(--scenario-border); border-radius:.32rem; background:var(--scenario-input);
 }
 .capture-name-option {

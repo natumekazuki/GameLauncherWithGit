@@ -20,7 +20,7 @@
     @if (_names.Length > 0)
     {
         var choices = _open ? VisibleNames : [];
-        <ul id="@_listId" @ref="_list" hidden="@(choices.Length == 0)" role="listbox" aria-label="@CandidateLabel">
+        <ul id="@_listId" popover="manual" role="listbox" aria-label="@CandidateLabel">
             @foreach (var name in choices)
             {
                 <li @key="name" role="presentation">
@@ -49,9 +49,9 @@
     private string[] _names = [];
     private string _filter = "";
     private bool _open, _focusFirst, _focusInput;
-    private ElementReference _input, _list;
+    private ElementReference _input;
     private IJSObjectReference? _module;
-    private bool _disposed;
+    private bool _disposed, _pickerShown;
 
     private string[] VisibleNames => _filter.Length == 0
         ? _names : _names.Where(name => name.Contains(_filter, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -128,12 +128,15 @@
 
     private async Task ApplyPickerFocusAsync()
     {
-        if (_focusFirst)
+        var open = PickerOpen;
+        var focusFirst = _focusFirst;
+        _focusFirst = false;
+        if (_module is not null && (open != _pickerShown || focusFirst))
         {
-            _focusFirst = false;
-            if (PickerOpen && _module is not null) await _module.InvokeVoidAsync("focusFirstOption", _list);
+            _pickerShown = open;
+            await _module.InvokeVoidAsync("renderNamePicker", _inputId, open, focusFirst);
         }
-        else if (_focusInput)
+        if (_focusInput)
         {
             _focusInput = false;
             if (!Disabled) await _input.FocusAsync(preventScroll: true);
@@ -144,7 +147,11 @@
     {
         _disposed = true;
         if (_module is null) return;
-        try { await _module.DisposeAsync(); }
+        try
+        {
+            if (_pickerShown) await _module.InvokeVoidAsync("renderNamePicker", _inputId, false, false);
+            await _module.DisposeAsync();
+        }
         catch (JSDisconnectedException) { }
     }
 }
