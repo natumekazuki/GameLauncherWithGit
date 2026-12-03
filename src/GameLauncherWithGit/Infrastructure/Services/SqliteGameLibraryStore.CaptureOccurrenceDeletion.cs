@@ -113,13 +113,13 @@ public sealed partial class SqliteGameLibraryStore
         return result;
     }
 
-    /// <summary>Retains the automatic classification for each surviving slice of a rebuilt segment.</summary>
+    /// <summary>Retains the automatic metadata for each surviving slice of a rebuilt segment.</summary>
     private static IEnumerable<CaptureSegment> ExcludeDeletedCaptureSegments(IEnumerable<CaptureSegment> segments,
         IReadOnlyList<DeletedCaptureSpan> deleted)
     {
         foreach (var segment in segments)
             foreach (var (start, length) in RetainedCaptureSlices(segment.Start, segment.Start + segment.Length, deleted))
-                yield return new(start, length, segment.Kind);
+                yield return segment with { Start = start, Length = length };
     }
 
     /// <summary>Subtracts deleted half-open intervals without shifting the original UTF-16 coordinate system.</summary>

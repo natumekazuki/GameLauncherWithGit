@@ -10,8 +10,9 @@ public static class ScenarioTextProcessor
     // 速送り中でも明確に近い組は採用し、距離差が小さい組は未確定にする。
     private static readonly TimeSpan SpeakerSeparation = TimeSpan.FromMilliseconds(100);
     internal static readonly TimeSpan SpeakerResolutionDelay = SpeakerWindow + SpeakerWindow;
+    private static readonly CaptureRules InlineSpeakerRules = new() { SpeakerBeforeDialogue = true };
 
-    public static IReadOnlyList<CaptureSegment> Split(string text, CaptureRules rules)
+    public static IReadOnlyList<CaptureSegment> Split(string text, CaptureRules rules, CaptureKind? fixedKind = null)
     {
         if (text.Length == 0) return [];
         if (!rules.SplitDialogue) return [new(0, text.Length, null)];
@@ -31,6 +32,13 @@ public static class ScenarioTextProcessor
                 result.Add(new(start, i - start + 1, CaptureKind.Dialogue));
                 cursor = i + 1;
             }
+        }
+        if (rules.SpeakerBeforeDialogue && (fixedKind is null or CaptureKind.Dialogue) &&
+            result is [{ Kind: not CaptureKind.Dialogue } prefix, var dialogue] && text.AsSpan(cursor).Trim().IsEmpty)
+        {
+            var name = text.AsSpan(prefix.Start, prefix.Length).Trim();
+            if (!name.IsEmpty && name.IndexOfAny('\r', '\n', '」') < 0)
+                return [dialogue with { Speaker = name.ToString() }];
         }
         if (cursor < text.Length)
             result.Add(new(cursor, text.Length - cursor, depth == 0 && rules.OutsideIsNarration ? CaptureKind.Narration : null));
@@ -56,12 +64,13 @@ public static class ScenarioTextProcessor
         IReadOnlyList<CaptureTextItem> items, DateTimeOffset now)
     {
         var result = new Dictionary<long, string?>();
-        var candidates = items.Where(x => x.Kind is CaptureKind.Dialogue or null).ToLookup(x => x.Sequence);
+        var rowsByEvent = items.ToLookup(x => x.Sequence);
         // 受信時刻を比較する前に、各原文を取得元のプロセスに対応付ける。
         foreach (var process in events.GroupBy(x => x.Source.ProcessId))
         {
-            var bodies = process.Where(x => x.Role == CaptureRole.Body && candidates.Contains(x.Sequence))
-                .OrderBy(x => x.ReceivedAt).Select(x => new SpeakerBody(x, candidates[x.Sequence])).ToArray();
+            var bodies = process.Where(x => x.Role == CaptureRole.Body && rowsByEvent.Contains(x.Sequence))
+                .OrderBy(x => x.ReceivedAt).Select(x => new SpeakerBody(x, rowsByEvent[x.Sequence]))
+                .Where(x => x.Items.Length > 0).ToArray();
             var names = process.Where(x => x.Role == CaptureRole.Name && !string.IsNullOrWhiteSpace(x.Text))
                 .OrderBy(x => x.ReceivedAt);
             CompareSpeakerCandidates(bodies, names);
@@ -70,7 +79,7 @@ public static class ScenarioTextProcessor
             foreach (var body in bodies.Where(x => now - x.ReceivedAt >= SpeakerResolutionDelay))
             {
                 // 照合対象外になった範囲の古い自動話者も解除する。手動話者は変更しない。
-                foreach (var item in body.Items.Where(x => !x.ManualSpeaker))
+                foreach (var item in body.Items.Where(x => !x.ManualSpeaker && !body.HasInlineSpeaker(x)))
                     result[item.Id] = item.Id == body.Target?.Id ? body.Match : null;
             }
         }
@@ -140,12 +149,18 @@ public static class ScenarioTextProcessor
         private bool _conflict;
         private TimeSpan _owned = TimeSpan.MaxValue;
         private TimeSpan _rival = TimeSpan.MaxValue;
+        private readonly CaptureSegment? _inlineDialogue;
 
         /// <summary>明示セリフが1件ならそれを選び、明示セリフがなければ未判定範囲が1件のときだけ選ぶ。</summary>
         public SpeakerBody(CaptureReceived received, IEnumerable<CaptureTextItem> items)
         {
             ReceivedAt = received.ReceivedAt;
-            Items = items.ToArray();
+            var rows = items.ToArray();
+            Items = rows.Where(x => x.Kind is CaptureKind.Dialogue or null).ToArray();
+            // A consumed prefix has no saved row. Reuse the parser so nearby name events cannot overwrite it.
+            if (rows.All(x => x.Start > 0) && Items.Any(x => x.Speaker is not null) &&
+                Split(received.Text, InlineSpeakerRules) is [{ Speaker: not null } inline])
+                _inlineDialogue = inline;
             var dialogue = Items.Where(x => x.Kind == CaptureKind.Dialogue).ToArray();
             Target = dialogue.Length == 1 ? dialogue[0] : Items.Length == 1 ? Items[0] : null;
         }
@@ -154,6 +169,10 @@ public static class ScenarioTextProcessor
         public CaptureTextItem[] Items { get; }
         public CaptureTextItem? Target { get; }
         public string? Match => !_conflict && _rival - _owned > SpeakerSeparation ? _name : null;
+
+        public bool HasInlineSpeaker(CaptureTextItem item) =>
+            _inlineDialogue is { } inline && item.Speaker == inline.Speaker &&
+            item.Start >= inline.Start && item.Start + item.Length <= inline.Start + inline.Length;
 
         /// <summary>この原文に明確に対応付いた、同じ1行の名前だけをまとめる。</summary>
         public void AddOwnedName(string name, TimeSpan distance)
