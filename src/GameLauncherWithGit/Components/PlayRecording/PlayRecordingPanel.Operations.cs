@@ -34,15 +34,14 @@ public partial class PlayRecordingPanel
     };
 
     /// <summary>Owns one draft's values outside the shared form; closing the form leaves them intact.</summary>
-    private sealed class RangeDraft(PlayRecordingRangeSelection selection, bool shared, bool open,
+    private sealed class RangeDraft(PlayRecordingRangeSelection selection, bool shared, bool autoFocus,
         CaptureTextItem? first = null, CaptureTextItem? last = null)
     {
         public PlayRecordingRangeSelection Selection { get; } = selection;
         public bool Shared { get; } = shared;
-        public bool AutoFocus { get; } = open;
+        public bool AutoFocus { get; } = autoFocus;
         public CaptureTextItem? First { get; } = first;
         public CaptureTextItem? Last { get; } = last;
-        public bool Open { get; set; } = open;
         public string Name { get; set; } = "";
         public string[] Tags { get; set; } = [];
     }
@@ -177,7 +176,7 @@ public partial class PlayRecordingPanel
         {
             if (_rangeDraft is null || _rangeDraft.Shared && !ReferenceEquals(_rangeDraft.Selection, pending))
             {
-                _rangeDraft = new(pending, shared: true, open: _focusNextSharedRange);
+                _rangeDraft = new(pending, shared: true, autoFocus: _focusNextSharedRange);
                 _finishAfterRangeSave = false;
                 await LoadRangesAsync();
             }
@@ -189,7 +188,7 @@ public partial class PlayRecordingPanel
         }
 
         if (_state is { } currentState && _rangeListAttemptedVersion != currentState.Target.Version)
-            await LoadRangesAsync(ForDisplay(currentState), showLoading: _savedRangesOpen);
+            await LoadRangesAsync(ForDisplay(currentState));
 
         if (loadPane || _paneNeedsLoad)
         {
@@ -260,18 +259,15 @@ public partial class PlayRecordingPanel
         _paneNeedsLoad = false;
         _focusNextSharedRange = false;
         _actionError = null;
-        _actionSuccess = null;
         _rangeDraft = null;
         _finishConfirmation = null;
         _finishAfterRangeSave = false;
         _waitingAfterResume = false;
-        _latest = true;
         _scrollToLatest = false;
         _livePageRevision++;
         _appliedFeedRevision = _appliedSpeakerRevision = _appliedScreenshotCount = 0;
         _pendingTail = null;
         ResetTextPages();
-        _textRangeId = null;
         _unregisteredOnly = false;
         _textSearchInput = _speakerSearchInput = "";
         _textSearch = _speakerSearch = null;
@@ -288,20 +284,19 @@ public partial class PlayRecordingPanel
         _labels = [];
         _rangeTags = _speakers = [];
         _textError = _rangesError = _scenesError = false;
-        _textLoading = _rangesLoading = _scenesLoading = false;
+        _textLoading = _scenesLoading = false;
         ClearRangePick();
         CloseTextEditor();
         CloseGallery();
         _sceneFlow = null;
         _savedScenesOpen = false;
-        _savedRangesOpen = false;
         ClearScreenshotResult();
     }
 
     private Task LoadRangesAsync() => _state is { } state ? LoadRangesAsync(ForDisplay(state)) : Task.CompletedTask;
 
     /// <summary>区間メタデータを更新し、所属が変わったときだけ未登録の表示ページを読み直す。</summary>
-    private async Task LoadRangesAsync(DisplayTarget target, bool showLoading = true, bool refreshFilteredPage = true)
+    private async Task LoadRangesAsync(DisplayTarget target, bool refreshFilteredPage = true)
     {
         var previous = _ranges;
         var recovering = _rangesError;
@@ -316,33 +311,24 @@ public partial class PlayRecordingPanel
                 // 取得済みの名前は保持する。失敗した版を記録して、同じ版を定期処理で再試行し続けない。
                 _rangesError = true;
                 _rangeListAttemptedVersion = target.Recording.Version;
-            },
-            showLoading ? loading => _rangesLoading = loading : null);
+            });
         if (_rangeDraft is not null && _state is { } displayed && IsWorkspaceCurrent(target))
             await LoadSpeakersAsync(ForDisplay(displayed));
         if (!IsWorkspaceCurrent(target) || _rangesError || _ranges is not { } saved) return;
 
-        var oldBounds = previous?.Where(range => _unregisteredOnly || range.Id == _textRangeId)
-            .Select(range => (range.Id, range.Start, range.End));
-        var newBounds = saved.Where(range => _unregisteredOnly || range.Id == _textRangeId)
-            .Select(range => (range.Id, range.Start, range.End));
+        var oldBounds = previous?.Select(range => (range.Id, range.Start, range.End));
+        var newBounds = saved.Select(range => (range.Id, range.Start, range.End));
         if (previous is not null)
         {
             foreach (var range in previous)
                 if (saved.FirstOrDefault(current => current.Id == range.Id)?.Start != range.Start)
                     _rangeStartLabels.Remove(range.Id);
         }
-        if ((_unregisteredOnly || _textRangeId is not null) &&
+        if (_unregisteredOnly &&
             (recovering || oldBounds is null || !oldBounds.SequenceEqual(newBounds)))
         {
-            // 最初のページだけ、以前は区間内だった末尾の本文を古い上限で除外しない。
-            // 過去ページで使っているカーソルは保持し、最新への移動も要求しない。
-            _pausedBefore = null;
             if (refreshFilteredPage && _pane == Pane.Text && _textItems is not null)
-            {
                 await LoadTextAsync(keepRangeReadingAnchor: true);
-                if (IsWorkspaceCurrent(target) && _unregisteredOnly && _olderPages.Count == 0 && !_textError) FreezeTextPage();
-            }
         }
 
         // 同名区間だけ、同じ記録先の開始時刻で区別する。
@@ -362,7 +348,6 @@ public partial class PlayRecordingPanel
             await LoadRangesAsync(ForDisplay(state), refreshFilteredPage: false);
         if (!IsWorkspaceCurrent(target)) return;
         await LoadTextAsync(keepRangeReadingAnchor: _unregisteredOnly);
-        if (IsWorkspaceCurrent(target) && _unregisteredOnly && _olderPages.Count == 0 && !_textError) FreezeTextPage();
     });
 
     private Task LoadSpeakersAsync(DisplayTarget target) =>
@@ -385,6 +370,7 @@ public partial class PlayRecordingPanel
             await RefreshStatusAsync(loadPane: false);
             if (IsWorkspaceCurrent(target))
             {
+                CloseGallery();
                 ClearRangePick();
                 FocusAfterRender(FocusTarget.RangeStatus);
             }
@@ -393,6 +379,8 @@ public partial class PlayRecordingPanel
     private Task EndRangeAsync(DisplayTarget target) => RunMutationAsync(target, async () =>
     {
         await UseAsync(target, gameId => Operations.EndRangeAsync(gameId, target.Recording));
+        _pane = Pane.Text;
+        CloseGallery();
         _focusNextSharedRange = true;
         try { await RefreshStatusAsync(loadPane: false); }
         finally { _focusNextSharedRange = false; }
@@ -407,20 +395,12 @@ public partial class PlayRecordingPanel
         if (IsWorkspaceCurrent(target)) FocusAfterRender(FocusTarget.RangeStart);
     }, "区間取消失敗");
 
-    /// <summary>Hides the shared editor without changing the range, name, tags, or unsubmitted input.</summary>
-    private void CloseRangeEditor(DisplayTarget target, RangeDraft draft)
-    {
-        if (ControlsDisabled || !IsDisplayedTargetCurrent(target) || !ReferenceEquals(draft, _rangeDraft)) return;
-        draft.Open = false;
-        _finishAfterRangeSave = false;
-        FocusAfterRender(FocusTarget.RangeDraft);
-    }
-
     /// <summary>Reopens the existing draft, without resolving or reselecting its endpoints.</summary>
     private void OpenRangeEditor(DisplayTarget target, RangeDraft draft)
     {
         if (!IsDisplayedTargetCurrent(target) || !ReferenceEquals(draft, _rangeDraft)) return;
-        draft.Open = true;
+        _pane = Pane.Text;
+        CloseGallery();
         FocusAfterRender(FocusTarget.RangeEditor);
     }
 
@@ -431,16 +411,16 @@ public partial class PlayRecordingPanel
         if (draft.Shared) return CancelRangeAsync(target);
         _rangeDraft = null;
         _finishAfterRangeSave = false;
-        FocusAfterRender(FocusTarget.RangePicker);
+        FocusAfterRender(FocusTarget.Text);
         return Task.CompletedTask;
     }
 
-    private Task PrepareTextRangeAsync(DisplayTarget target) => RunMutationAsync(target, async () =>
+    private Task PrepareTextRangeAsync(DisplayTarget target, CaptureTextItem last) => RunMutationAsync(target, async () =>
     {
-        if (!TextRangeValid || _first is not { } first || _last is not { } last) return;
+        if (!_pickingRange || _first is not { } first) return;
         var selection = await UseAsync(target, gameId => Operations.SelectRangeAsync(gameId, target.Recording, first, last));
         if (_disposed) return;
-        _rangeDraft = new(selection, shared: false, open: true, first, last);
+        _rangeDraft = new(selection, shared: false, autoFocus: true, first, last);
         ClearRangePick();
         await LoadRangesAsync();
     }, "区間指定失敗");
@@ -459,7 +439,6 @@ public partial class PlayRecordingPanel
 
         _rangeDraft = null;
         _finishAfterRangeSave = false;
-        _actionSuccess = "区間を保存しました";
         // Saving changes the command version. Finish only the same session and only if no other draft appeared.
         if (finishAfterSave && _state is { CanFinish: true, RangeStart: null, PendingRange: null } finishedRange && IsWorkspaceCurrent(target))
         {
@@ -504,6 +483,16 @@ public partial class PlayRecordingPanel
         }, "記録終了失敗", isStillRelevant: () => ReferenceEquals(_finishConfirmation, confirmation));
     }
 
+    private Task RequestFinishAsync(DisplayTarget target, PlayRecordingState state)
+    {
+        if (state.RangeStart is not null || state.PendingRange is not null || _rangeDraft is not null)
+        {
+            OpenFinishConfirmation(target, state);
+            return Task.CompletedTask;
+        }
+        return ChangeRecordingAsync(target, gameId => Operations.FinishAsync(gameId, target.Recording), "記録終了失敗");
+    }
+
     /// <summary>Routes save-before-finish through the existing draft, or freezes a live range before naming it.</summary>
     private Task OpenFinishSaveAsync(DisplayTarget target, FinishConfirmation confirmation) => RunMutationAsync(target, async () =>
     {
@@ -538,7 +527,6 @@ public partial class PlayRecordingPanel
     private Task BreakLivePathAsync(DisplayTarget target) => RunMutationAsync(target, async () =>
     {
         await UseActionAsync(target, gameId => Operations.BreakPathAsync(gameId, target.Recording));
-        _actionSuccess = "次の本文から別経路";
         await RefreshStatusAsync(loadPane: _pane == Pane.Paths, refreshLatestText: false);
     }, "経路変更失敗");
 

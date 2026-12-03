@@ -5,7 +5,9 @@ namespace GameLauncherWithGit.Components.Pages;
 
 public partial class Capture
 {
+    private const int TextBatchSize = 200;
     private IJSObjectReference? _liveFeedModule;
+    private CaptureReadingAnchor? _restoreReadingAnchor;
     private bool _readingLiveFeed;
     private long _renderedBodyRevision, _renderedSpeakerRevision, _livePageRevision;
     private PendingLiveRender? _liveFeedRender;
@@ -14,6 +16,32 @@ public partial class Capture
     private sealed record PendingLiveRender(DisplayedScope Scope, ScenarioLiveFeedVersion Version, long PageRevision);
 
     private bool CanReadLiveFeed => !_loading && !_stop.IsCancellationRequested && RequestedGameId == _loadedGameId;
+    private bool UnfilteredText => !HasHistorySearch && _filter == "all" && _rangeId == 0 && !_unregisteredOnly;
+
+    [JSInvokable]
+    public async Task ReadOlderTextAsync()
+    {
+        if (!_hasMore || _itemsError is not null || _flowOpen || _busy || _displayedScope is not { } scope
+            || _items.FirstOrDefault() is not { } first || _liveFeedModule is not { } module) return;
+        var current = _items;
+        try
+        {
+            var older = await QueryItemsAsync(TextBatchSize + 1, before: first.StartPosition);
+            if (!await CanPublishAsync(scope) || !ReferenceEquals(current, _items) || _flowOpen) return;
+            var anchor = await module.InvokeAsync<CaptureReadingAnchor?>("rangeReadingAnchor", _feed);
+            if (!IsDisplayed(scope) || !ReferenceEquals(current, _items) || _flowOpen) return;
+            _hasMore = older.Count > TextBatchSize;
+            _restoreReadingAnchor = anchor;
+            _items = [.. older.TakeLast(TextBatchSize), .. current];
+            StateHasChanged();
+            await LoadScreenshotCountsAsync();
+        }
+        catch (Exception ex) when (!_stop.IsCancellationRequested)
+        {
+            if (IsDisplayed(scope) && ReferenceEquals(current, _items)) _itemsError = ex.Message;
+        }
+        finally { if (IsDisplayed(scope) && !_stop.IsCancellationRequested) StateHasChanged(); }
+    }
 
     /// <summary>Schedules a reader turn without waiting for the UI on the capture writer thread.</summary>
     private void OnLiveFeedCommitted(ScenarioLiveFeedVersion version) => _ = DispatchLiveFeedReadAsync();
@@ -49,19 +77,26 @@ public partial class Capture
         _readingLiveFeed = true;
         try
         {
-            var page = await Task.Run(() => Store.GetGameCaptureItemsAsync(scope.RecordId, limit: 201, latest: true));
+            var previous = _items;
+            var from = body is not null && UnfilteredText ? previous.TakeLast(TextBatchSize).FirstOrDefault()?.StartPosition : null;
+            var page = await Task.Run(() => Store.GetGameCaptureItemsAsync(scope.RecordId,
+                limit: from is null ? TextBatchSize + 1 : 0, latest: true, from: from));
             if (!CanPublish() || (TracksCurrentScope && !await IsCurrentScopeAsync(scope)) || !CanPublish()) return;
 
             if (body is not null)
             {
                 // ページと適用中の絞り込みは一緒に切り替えるが、入力欄・選択・下書きは維持する。
-                var visible = page.TakeLast(200).ToArray();
+                var visible = from is null ? page.TakeLast(TextBatchSize).ToArray()
+                    : [.. (UnfilteredText ? _items : previous).TakeWhile(row => row.StartPosition.CompareTo(from) < 0), .. page];
                 var counts = await ReadScreenshotCountsAsync(scope.RecordId, visible);
                 if (!CanPublish()) return;
                 ResetLiveTextQuery();
                 _textTopBeforeFlow = _restoreFlowTextTop = null;
                 _scrollToEnd = null;
-                PublishItemPage(page.Count > 200, visible);
+                _restoreReadingAnchor = null;
+                if (from is null) _hasMore = page.Count > TextBatchSize;
+                _itemsError = null;
+                _items = visible;
                 ApplyScreenshotCounts(counts);
                 _renderedBodyRevision = body.Revision;
                 _liveFeedRender = new(scope, body, ++_livePageRevision);

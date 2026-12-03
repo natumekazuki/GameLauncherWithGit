@@ -25,17 +25,17 @@ public partial class ScenarioFlowView
     [Parameter, EditorRequired] public Func<ScenarioRangeFlowGraph, Task<ScenarioRangeFlowGraph>> CommitDiagram { get; set; } = default!;
     [Parameter, EditorRequired] public Func<ScenarioRangeFlowGraph, ScenarioRangeFlowMergeSelection, Task<ScenarioRangeFlowGraph>> PreviewMerge { get; set; } = default!;
 
-    private enum EditMode { None, Source, Target, Connection, MergeFrom, MergeTo, MergePreview }
+    private enum EditMode { None, Target, Connection, MergeSelection, MergePreview }
     private readonly string _arrowId = $"flow-arrow-{Guid.NewGuid():N}";
     private readonly string _highlightId = $"flow-active-arrow-{Guid.NewGuid():N}";
     private ScenarioRangeFlowGraph? _laidOutGraph;
     private ScenarioRangeFlowGraph? _current, _draft;
     private EditMode _mode;
-    private string? _chartId;
-    private string? _chartBeforePreview, _fromId, _editError;
+    private string? _fromId, _editError;
     private ScenarioRangeFlowEdge? _edge;
     private readonly Dictionary<string, string> _mergeFrom = [], _mergeTo = [];
     private bool _remove, _busy, _focusEditAction, _focusViewport;
+    private string? _revealId;
     private ElementReference _root, _editAction, _viewport;
     private IJSObjectReference? _module;
     private DotNetObjectReference<ScenarioFlowView>? _receiver;
@@ -45,25 +45,21 @@ public partial class ScenarioFlowView
     private readonly Dictionary<string, string> _numbers = [];
     private readonly List<(ScenarioRangeFlowEdge Edge, string Path, bool Revisit)> _edges = [];
     private int _canvasWidth = 1, _canvasHeight = 1;
-    private int _viewportRevision;
     private int _zoomIndex = DefaultZoom;
-    private bool _fit, _overview = true;
+    private bool _fit;
 
     private ScenarioRangeFlowGraph Current => _current ?? Graph;
     private ScenarioRangeFlowGraph Diagram => _mode == EditMode.MergePreview ? _draft! : Current;
     private bool CanSelectEdge => (_mode is EditMode.None or EditMode.Connection) && _draft is null;
-    private bool IsPickingNode => _mode is EditMode.Source or EditMode.Target or EditMode.Connection or EditMode.MergeFrom or EditMode.MergeTo;
     private int Zoom => ZoomLevels[_zoomIndex];
     private int Scaled(int size) => _fit ? size : (int)Math.Ceiling(size * Zoom / 100d);
 
     private string EditLabel => _mode switch
     {
-        EditMode.Source => "接続元",
         EditMode.Target => "接続先",
         EditMode.Connection => "接続",
-        EditMode.MergeFrom => "マージ元",
-        EditMode.MergeTo => "マージ先",
-        EditMode.MergePreview => "マージ結果",
+        EditMode.MergeSelection => "マージ",
+        EditMode.MergePreview => "マージのプレビュー",
         _ => ""
     };
 
@@ -85,18 +81,8 @@ public partial class ScenarioFlowView
         if (_busy) return Task.CompletedTask;
         switch (_mode)
         {
-            case EditMode.Source:
-                _fromId = node.Id;
-                _mode = EditMode.Target;
-                return Task.CompletedTask;
             case EditMode.Target:
-                return StageConnectionAsync(_fromId!, node.Id);
-            case EditMode.MergeFrom:
-                _mergeTo.Remove(node.Id);
-                if (!_mergeFrom.Remove(node.Id)) _mergeFrom.Add(node.Id, NodeLabel(node.Id));
-                return Task.CompletedTask;
-            case EditMode.MergeTo:
-                if (!_mergeFrom.ContainsKey(node.Id) && !_mergeTo.Remove(node.Id)) _mergeTo.Add(node.Id, NodeLabel(node.Id));
+                StageConnection(_fromId!, node.Id);
                 return Task.CompletedTask;
             case EditMode.Connection when _draft is not null:
             case EditMode.MergePreview:
@@ -121,6 +107,11 @@ public partial class ScenarioFlowView
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_revealId is { } id && _module is not null)
+        {
+            _revealId = null;
+            await _module.InvokeVoidAsync("revealNode", _viewport, id);
+        }
         if (_focusEditAction)
         {
             _focusEditAction = false;
@@ -137,24 +128,30 @@ public partial class ScenarioFlowView
         await _module.InvokeVoidAsync("observeDiagram", _root, _receiver);
     }
 
-    private void StartConnection()
+    private void BeginConnection(string id)
     {
+        if (_mode == EditMode.Target)
+        {
+            StageConnection(_fromId!, id);
+            return;
+        }
         ResetEdit();
-        _mode = EditMode.Source;
-        _focusViewport = true;
+        _fromId = id;
+        _mode = EditMode.Target;
     }
 
-    private void StartMerge()
+    private void ToggleMergeNode(string id)
     {
-        ResetEdit();
-        _mode = EditMode.MergeFrom;
-        _focusViewport = true;
+        if (_mode != EditMode.MergeSelection) ResetEdit();
+        if (!_mergeFrom.Remove(id) && !_mergeTo.Remove(id))
+            (_mergeFrom.Count == 0 ? _mergeFrom : _mergeTo).Add(id, NodeLabel(id));
+        _mode = _mergeFrom.Count + _mergeTo.Count == 0 ? EditMode.None : EditMode.MergeSelection;
     }
 
-    private void ChooseMergeTargets()
+    private void SwapMergeRole(string id)
     {
-        _mode = EditMode.MergeTo;
-        _focusViewport = true;
+        if (_mergeFrom.Remove(id, out var from)) _mergeTo.Add(id, from);
+        else if (_mergeTo.Remove(id, out var to)) _mergeFrom.Add(id, to);
     }
 
     private void SelectEdge(ScenarioRangeFlowEdge edge)
@@ -171,14 +168,14 @@ public partial class ScenarioFlowView
     }
 
     [JSInvokable]
-    public Task ConnectNodesAsync(string from, string to) => InvokeAsync(async () =>
+    public Task ConnectNodesAsync(string from, string to) => InvokeAsync(() =>
     {
-        if (_mode == EditMode.None && Current.Nodes.Any(node => node.Id == from) && Current.Nodes.Any(node => node.Id == to))
-            await StageConnectionAsync(from, to);
+        if (_mode is EditMode.None or EditMode.Target && Current.Nodes.Any(node => node.Id == from) && Current.Nodes.Any(node => node.Id == to))
+            StageConnection(from, to);
         StateHasChanged();
     });
 
-    private Task StageConnectionAsync(string from, string to)
+    private void StageConnection(string from, string to)
     {
         var existing = Current.Edges.FirstOrDefault(edge => edge.FromId == from && edge.ToId == to);
         if (existing is not null) SelectEdge(existing);
@@ -189,7 +186,6 @@ public partial class ScenarioFlowView
             _mode = EditMode.Connection;
             _focusEditAction = true;
         }
-        return Task.CompletedTask;
     }
 
     private void RemoveEdge()
@@ -208,10 +204,9 @@ public partial class ScenarioFlowView
             var current = Current;
             var result = await PreviewMerge(current, new(_mergeFrom.Keys.ToArray(), _mergeTo.Keys.ToArray()));
             if (!ReferenceEquals(current, Current)) return;
-            _chartBeforePreview = _chartId;
-            _chartId = result.Charts.First(chart => chart.NodeIds.Any(id => !current.Nodes.Any(n => n.Id == id))).Id;
             _draft = result;
             _mode = EditMode.MergePreview;
+            _revealId = result.Nodes.FirstOrDefault(node => !current.Nodes.Any(previous => previous.Id == node.Id))?.Id;
             _focusEditAction = true;
             Layout();
         }
@@ -239,8 +234,7 @@ public partial class ScenarioFlowView
 
     private void ChooseAgain()
     {
-        if (_mode == EditMode.MergePreview) _chartId = _chartBeforePreview;
-        _mode = EditMode.MergeFrom;
+        _mode = EditMode.MergeSelection;
         _draft = null;
         _editError = null;
         Layout();
@@ -254,7 +248,6 @@ public partial class ScenarioFlowView
 
     private void CancelEdit()
     {
-        if (_mode == EditMode.MergePreview) _chartId = _chartBeforePreview;
         ResetEdit();
         Layout();
         _focusViewport = true;
@@ -263,7 +256,7 @@ public partial class ScenarioFlowView
     private void ResetEdit()
     {
         _mode = EditMode.None;
-        _fromId = _chartBeforePreview = _editError = null;
+        _fromId = _editError = null;
         _edge = null;
         _draft = null;
         _remove = false;
@@ -297,26 +290,15 @@ public partial class ScenarioFlowView
         _receiver?.Dispose();
     }
 
-    private void ChangeChart()
-    {
-        _zoomIndex = DefaultZoom;
-        _fit = false;
-        _overview = true;
-        _viewportRevision++;
-        Layout();
-    }
-
     private void Fit() => _fit = true;
     private void ZoomOut()
     {
         _zoomIndex = Math.Max(0, _zoomIndex - 1);
-        _overview = false;
     }
     private void ZoomIn()
     {
         _zoomIndex = _fit ? DefaultZoom : Math.Min(ZoomLevels.Length - 1, _zoomIndex + 1);
         _fit = false;
-        _overview = false;
     }
 
     private void Layout()
@@ -325,14 +307,11 @@ public partial class ScenarioFlowView
         _edges.Clear();
         _numbers.Clear();
         var diagram = Diagram;
-        var chart = diagram.Charts.FirstOrDefault(c => c.Id == _chartId) ?? diagram.Charts.FirstOrDefault();
-        _chartId = chart?.Id;
         var nodesById = diagram.Nodes.ToDictionary(node => node.Id);
-        _nodes = chart?.NodeIds.Select(id => nodesById[id]).ToArray() ?? [];
+        _nodes = diagram.Charts.SelectMany(chart => chart.NodeIds).Select(id => nodesById[id]).ToArray();
         if (_nodes.Length == 0)
             return;
 
-        // Show only the provided relationships within this chart, never infer edges from names or positions.
         var order = _nodes.Select((node, i) => (node.Id, Index: i)).ToDictionary(x => x.Id, x => x.Index);
         var edges = diagram.Edges.Where(e => order.ContainsKey(e.FromId) && order.ContainsKey(e.ToId)).ToArray();
 
@@ -374,20 +353,26 @@ public partial class ScenarioFlowView
             }
         }
 
-        var rows = _nodes.GroupBy(node => levels[order[node.Id]]).ToArray();
-        var columns = rows.Max(r => r.Count());
+        var bands = diagram.Charts.Select(chart => chart.NodeIds.GroupBy(id => levels[order[id]]).OrderBy(row => row.Key).ToArray())
+            .Where(band => band.Length > 0).ToArray();
+        var columns = bands.SelectMany(band => band).Max(row => row.Count());
         _canvasWidth = Margin * 2 + (columns - 1) * ColumnStep + NodeWidth;
-        _canvasHeight = Margin * 2 + levels.Max() * RowStep + NodeHeight;
-        foreach (var row in rows)
+        var top = Margin;
+        foreach (var band in bands)
         {
-            var left = Margin + (columns - row.Count()) * ColumnStep / 2;
-            foreach (var node in row)
+            foreach (var row in band)
             {
-                _positions.Add(node.Id, (left, Margin + row.Key * RowStep));
-                left += ColumnStep;
+                var left = Margin + (columns - row.Count()) * ColumnStep / 2;
+                foreach (var id in row)
+                {
+                    _positions.Add(id, (left, top + row.Key * RowStep));
+                    left += ColumnStep;
+                }
             }
+            top += band[^1].Key * RowStep + NodeHeight + Margin * 2;
         }
-        _nodes = rows.OrderBy(row => row.Key).SelectMany(row => row).ToArray();
+        _canvasHeight = top - Margin;
+        _nodes = bands.SelectMany(band => band).SelectMany(row => row).Select(id => nodesById[id]).ToArray();
 
         var outgoingPorts = edges.GroupBy(edge => edge.FromId).ToDictionary(group => group.Key,
             group => group.OrderBy(edge => _positions[edge.ToId].X).ToArray());

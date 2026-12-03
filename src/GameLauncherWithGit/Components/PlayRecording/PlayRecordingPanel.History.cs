@@ -15,26 +15,25 @@ public partial class PlayRecordingPanel
         if (_state is not { } state) return;
         var target = ForDisplay(state);
         var livePageRevision = _livePageRevision;
-        var before = _olderPages.Count == 0 ? _pausedBefore : _olderPages[^1];
-        var rangeId = _textRangeId;
+        var from = _textItems?.FirstOrDefault()?.StartPosition;
         var version = Operations.LiveFeedVersion;
         var speakers = Operations.LiveFeedSpeakerVersion;
-        var initialTail = _latest && before is null && !HasTextRange && !_unregisteredOnly && _textItems is null && _galleryItem is null;
+        var initialTail = _textItems is null && _galleryItem is null;
         PlayRecordingPage? page = null;
-        await ReadAsync(target, "texts", gameId => Operations.GetItemsAsync(gameId, target.Recording, TextPageSize, before: before,
-                rangeId: rangeId, textSearch: _textSearch, speakerSearch: _speakerSearch, unregisteredOnly: _unregisteredOnly),
+        await ReadAsync(target, "texts", gameId => Operations.GetItemsAsync(gameId, target.Recording, TextBatchSize, from: from,
+                textSearch: _textSearch, speakerSearch: _speakerSearch, unregisteredOnly: _unregisteredOnly),
             value => page = value, () => { if (livePageRevision == _livePageRevision) _textError = true; },
             _textItems is null ? loading => _textLoading = loading : null);
         if (page is null || !IsWorkspaceCurrent(target) || livePageRevision != _livePageRevision) return;
         if (keepRangeReadingAnchor && _liveFeed is { } module && _textScroller.Id is not null)
         {
-            var anchor = await module.InvokeAsync<RangeReadingAnchor?>("rangeReadingAnchor", _textScroller);
+            var anchor = await module.InvokeAsync<CaptureReadingAnchor?>("rangeReadingAnchor", _textScroller);
             if (!IsWorkspaceCurrent(target) || livePageRevision != _livePageRevision) return;
             _restoreRangeReadingAnchor = anchor;
         }
-        ApplyTextPage(page);
+        ApplyTextPage(from is null ? page : page with { HasMore = _nextBefore is not null });
         if (initialTail) _scrollToLatest = true;
-        if (initialTail && _textSearch is null && _speakerSearch is null)
+        if (initialTail && UnfilteredText)
         {
             if (PendingFeed(version, _appliedFeedRevision, target.Recording) is { } body) _appliedFeedRevision = body.Revision;
             if (PendingFeed(speakers, _appliedSpeakerRevision, target.Recording) is { } resolved) _appliedSpeakerRevision = resolved.Revision;
@@ -227,7 +226,6 @@ public partial class PlayRecordingPanel
     {
         await UseActionAsync(target, operation);
         if (IsWorkspaceCurrent(target)) _pathsNeedReload = _graph is not null;
-        _actionSuccess = "経路の区切りを保存しました";
         await RefreshStatusAsync(loadPane: _pane == Pane.Paths, refreshLatestText: false);
         if (rowId is { } id && IsWorkspaceCurrent(target))
             FocusAfterRender(_galleryItem is null ? FocusTarget.PathRow : FocusTarget.Gallery, id);

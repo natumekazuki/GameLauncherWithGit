@@ -5,7 +5,7 @@ namespace GameLauncherWithGit.Components.Pages;
 
 public partial class Capture
 {
-    private bool _rangeEditorOpen, _finishOpen;
+    private bool _finishOpen;
     private PlayRecordingTarget? _finishTarget;
     private long? _resumeWaitingSession;
 
@@ -72,8 +72,7 @@ public partial class Capture
 
         _finishTarget = PlayRecordingOperations.DesktopTarget(_snapshot, _profileId);
         _finishOpen = false;
-        _rangeEditorOpen = true;
-        _focusEditor = true;
+        _restoreFocus = true;
     }, failureLabel: "区間固定失敗");
 
     /// <summary>Completes an explicitly confirmed discard and finish without writing a history range.</summary>
@@ -103,24 +102,9 @@ public partial class Capture
             throw ScopeChanged();
     }
 
-    /// <summary>Closes just the editor, keeping the captured boundaries and unsaved name and tags.</summary>
-    private void HideRangeDraft()
-    {
-        _rangeEditorOpen = false;
-        _restoreFocus = true;
-        if (_finishTarget is not null)
-        {
-            // Back from the editor returns to the finish choice, not to a destructive action.
-            _finishOpen = true;
-            _focusEditor = true;
-            _restoreFocus = false;
-        }
-    }
-
     /// <summary>Clears a resolved draft or one whose bound history is no longer displayed.</summary>
     private void ClearRangeDraft()
     {
-        _rangeEditorOpen = false;
         _rangeSelection = null;
         _rangeDraftTarget = null;
         _rangeName = "";

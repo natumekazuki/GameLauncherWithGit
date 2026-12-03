@@ -25,10 +25,10 @@ public sealed partial class PlayRecordingOperations
 
     /// <summary>Loads a bounded live page only for the authorized target matching the captured version.</summary>
     internal Task<PlayRecordingPage> GetLiveItemsAsync(string gameId, PlayRecordingTarget expected,
-        ScenarioLiveFeedVersion version, int limit)
+        ScenarioLiveFeedVersion version, int limit, CapturePosition? from)
     {
         if (!version.Matches(expected.HistoryRoot, expected.SessionId, expected.ScopeVersion)) throw Stale();
-        return GetItemsAsync(gameId, expected, limit);
+        return GetItemsAsync(gameId, expected, limit, from: from);
     }
 
     /// <summary>
@@ -37,15 +37,15 @@ public sealed partial class PlayRecordingOperations
     /// </summary>
     public Task<PlayRecordingPage> GetItemsAsync(string gameId, PlayRecordingTarget expected, int limit = 40, int offset = 0,
         CapturePosition? before = null, long? rangeId = null, string? textSearch = null, string? speakerSearch = null,
-        bool unregisteredOnly = false) =>
+        bool unregisteredOnly = false, CapturePosition? from = null) =>
         ForGameAsync(gameId, expected, async () =>
         {
             if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
             if (offset < 0 || (before is not null && offset != 0)) throw new ArgumentOutOfRangeException(nameof(offset));
-            var items = await Store.GetGameCaptureItemsAsync(expected.ProfileId, limit + 1, offset, latest: true,
+            var items = await Store.GetGameCaptureItemsAsync(expected.ProfileId, from is null ? limit + 1 : 0, offset, latest: true,
                 rangeId: rangeId, textSearch: textSearch, speakerSearch: speakerSearch, before: before,
-                unregisteredOnly: unregisteredOnly);
-            return new PlayRecordingPage(items.TakeLast(limit).ToArray(), items.Count > limit);
+                unregisteredOnly: unregisteredOnly, from: from);
+            return from is null ? new PlayRecordingPage(items.TakeLast(limit).ToArray(), items.Count > limit) : new(items, false);
         });
 
     /// <summary>Returns only image counts for the displayed page, under the same recording target guard as its text.</summary>

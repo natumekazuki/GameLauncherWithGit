@@ -67,8 +67,7 @@ public partial class Capture
             var ranges = await Store.GetCaptureRangesAsync(scope.RecordId);
             await RequireCurrentScopeAsync(scope);
             if (HistoryCaptureActive || ranges.Any(range => range.End.CompareTo(row.StartPosition) > 0)) return;
-            _pickingRange = true;
-            PickRangeStart(row);
+            _rangeFirst = row;
         }, failureLabel: "本文からの区間指定失敗");
     }
 

@@ -256,13 +256,11 @@ public partial class Capture
         _rangeId = 0;
         _unregisteredOnly = false;
         ClearTextRange();
-        _offset = 0;
+        _restoreReadingAnchor = null;
         _selected.Clear();
         _filter = "all";
         _textSearchInput = _textSearch = _speakerSearchInput = _speakerSearch = "";
         _exportIncludeTags = _exportExcludeTags = [];
-        _latestPage = true;
-        _pageCeiling = null;
     }
 
     private async Task LoadScopeListsAsync()

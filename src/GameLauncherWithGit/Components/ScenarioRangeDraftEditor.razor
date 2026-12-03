@@ -1,11 +1,13 @@
+<div class="scenario-range-frame-edit" @onkeydown="CancelOnEscape">
 <CaptureRangeFields Name="@Name" NameChanged="@NameChanged" Tags="@Tags" TagsChanged="@TagsChanged"
                     ExistingNames="ExistingNames" Web="Web" AvailableTags="@AvailableTags" SuggestedTags="@SuggestedTags" Disabled="@Disabled" AutoFocus="@AutoFocus" />
 <div class="scenario-range-draft-actions">
-    <button type="button" class="scenario-action" disabled="@Disabled" @onclick="Close">閉じる</button>
-    <button type="button" class="scenario-action" disabled="@Disabled" @onclick="Discard">区間指定を破棄</button>
+    <button type="button" class="scenario-action" disabled="@Disabled" @onclick="Discard">取消</button>
     <button type="button" class="scenario-action scenario-action--primary" disabled="@(Disabled || string.IsNullOrWhiteSpace(Name))" @onclick="Save">
-        <CaptureIcon Name="Save" />区間を保存
+        <CaptureIcon Name="Save" />@(Finish ? "保存して終了" : "区間を保存")
     </button>
+    @Actions
+</div>
 </div>
 
 @code {
@@ -19,9 +21,13 @@
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public bool AutoFocus { get; set; }
     [Parameter] public bool Web { get; set; }
+    [Parameter] public bool Finish { get; set; }
+    [Parameter] public RenderFragment? Actions { get; set; }
 
     // The caller keeps the range and its target, and resolves or retains it after each request.
     [Parameter, EditorRequired] public EventCallback Save { get; set; }
-    [Parameter, EditorRequired] public EventCallback Close { get; set; }
     [Parameter, EditorRequired] public EventCallback Discard { get; set; }
+
+    private Task CancelOnEscape(KeyboardEventArgs args) =>
+        args.Key == "Escape" && !args.IsComposing && !Disabled ? Discard.InvokeAsync() : Task.CompletedTask;
 }

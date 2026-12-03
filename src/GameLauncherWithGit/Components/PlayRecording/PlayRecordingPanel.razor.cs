@@ -14,10 +14,10 @@ public partial class PlayRecordingPanel
     [Inject] private IJSRuntime Js { get; set; } = default!;
 
     private enum Pane { Text, Paths }
-    private enum FocusTarget { FinishImpact, FinishButton, Pause, Resume, Screenshot, RangeStatus, RangeStart, RangePicker, RangeDraft, RangeEditor, Ranges, Classification, Speaker, EditButton, PathRow, Gallery, GalleryButton, Text }
+    private enum FocusTarget { FinishImpact, FinishButton, Pause, Resume, Screenshot, RangeStatus, RangeStart, RangeEditor, Ranges, Classification, Speaker, EditButton, PathRow, Gallery, GalleryButton, Text }
     private CaptureNameField? _editSpeakerField;
     private (FocusTarget Target, long ItemId)? _nextFocus;
-    private ElementReference _finishImpact, _finishButton, _rangeStatus, _rangeDraftButton, _rangeEditorHeading,
+    private ElementReference _finishImpact, _finishButton, _rangeStatus, _rangeEditorHeading,
         _startRangeButton, _editClassification, _galleryHeading, _screenshotButton;
     private sealed class RowButtons { public ElementReference Open; }
     private readonly Dictionary<long, RowButtons> _rowButtons = [];
@@ -33,9 +33,7 @@ public partial class PlayRecordingPanel
     private bool _busy, _disposed, _statusLoaded, _statusLoading, _statusError, _paneNeedsLoad;
     private sealed record OperationFailure(string Label, string Detail);
     private OperationFailure? _actionError;
-    private string? _actionSuccess;
     private Pane _pane;
-    private bool _savedRangesOpen;
     private bool _scrollToLatest;
     private ElementReference _textScroller, _textToolsButton, _observedTextScroller;
     private bool _compactLayout;
@@ -72,6 +70,12 @@ public partial class PlayRecordingPanel
                 await RenderFeedAsync(_pendingTail);
                 if (_layoutWatch is not null && _textScroller.Id is not null && _observedTextScroller.Id != _textScroller.Id)
                 {
+                    if (_liveFeed is { } feedModule)
+                    {
+                        if (_observedTextScroller.Id is not null)
+                            await feedModule.InvokeVoidAsync("unobserveOlderText", _observedTextScroller);
+                        await feedModule.InvokeVoidAsync("observeOlderText", _textScroller, _layoutOwner);
+                    }
                     await _layoutWatch.InvokeVoidAsync("watchFeed", _textScroller);
                     _observedTextScroller = _textScroller;
                 }
@@ -89,7 +93,7 @@ public partial class PlayRecordingPanel
         }
 
         var textVisible = _pane == Pane.Text && _galleryItem is null;
-        var rowVisible = textVisible && !_pickingRange && !_textError;
+        var rowVisible = textVisible && !_textError;
         var row = _rowButtons.GetValueOrDefault(request.ItemId);
         var destination = request.Target switch
         {
@@ -98,13 +102,11 @@ public partial class PlayRecordingPanel
             FocusTarget.Screenshot when _state?.CanTakeScreenshot == true => _screenshotButton,
             FocusTarget.RangeStatus when _state is { RangeStart: not null, PendingRange: null } => _rangeStatus,
             FocusTarget.RangeStart when _state is { Recording: true, Paused: false, CanStartRange: true } && _rangeDraft is null => _startRangeButton,
-            FocusTarget.RangeDraft when _rangeDraft is { Open: false } => _rangeDraftButton,
-            FocusTarget.RangeEditor when _rangeDraft is { Open: true } => _rangeEditorHeading,
-            FocusTarget.RangePicker when textVisible => _textScroller,
+            FocusTarget.RangeEditor when _pane == Pane.Text && _rangeDraft is not null => _rangeEditorHeading,
             FocusTarget.Ranges when textVisible => _textToolsButton,
             FocusTarget.Ranges when _pane == Pane.Text && _galleryItem is not null => _galleryHeading,
             FocusTarget.Classification when _pane == Pane.Text && _editItem?.Id == request.ItemId => _editClassification,
-            FocusTarget.EditButton or FocusTarget.PathRow when rowVisible && !HasTextRange && _editItem?.Id != request.ItemId && row is not null => row.Open,
+            FocusTarget.EditButton or FocusTarget.PathRow when rowVisible && _editItem?.Id != request.ItemId && row is not null => row.Open,
             FocusTarget.Gallery when _pane == Pane.Text && _galleryItem is not null => _galleryHeading,
             FocusTarget.GalleryButton when rowVisible && row is not null => row.Open,
             FocusTarget.EditButton or FocusTarget.GalleryButton or FocusTarget.Text when textVisible => _textScroller,
@@ -231,7 +233,6 @@ public partial class PlayRecordingPanel
         if (!WebSession.IsConnectionCurrent(connectionVersion) || origin is { } start && !IsWorkspaceCurrent(start)) return;
         _busy = true;
         _actionError = null;
-        _actionSuccess = null;
         try
         {
             if (_pollRead is { } read)
@@ -309,13 +310,6 @@ public partial class PlayRecordingPanel
         catch (JSDisconnectedException) { }
     }
 
-    /// <summary>Keeps saved ranges and legacy scenes in a secondary section of the text surface.</summary>
-    private Task ToggleSavedRangesAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
-    {
-        _savedRangesOpen = !_savedRangesOpen;
-        if (_savedRangesOpen) await LoadRangesAsync();
-    });
-
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
@@ -332,6 +326,8 @@ public partial class PlayRecordingPanel
             }
             if (_liveFeed is not null)
             {
+                if (_observedTextScroller.Id is not null)
+                    await _liveFeed.InvokeVoidAsync("unobserveOlderText", _observedTextScroller);
                 await _liveFeed.DisposeAsync();
             }
         }

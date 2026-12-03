@@ -8,7 +8,7 @@
             {
                 <div class="play-toolbar">
                     <h1>@current.Title</h1>
-                    <div class="play-header-result" inert="@((_rangeDraft?.Open == true || _finishConfirmation is not null) && _actionError is null)">@ControlResult(ForDisplay(current))</div>
+                    <div class="play-header-result">@ControlResult(ForDisplay(current))</div>
                 </div>
             }
             else
@@ -38,10 +38,9 @@
         else
         {
             var workspaceTarget = ForDisplay(displayed);
-            var overlay = _rangeDraft?.Open == true || _finishConfirmation is not null;
+            var overlay = _finishConfirmation is not null;
             <div class="play-workspace" hidden="@_statusError" aria-busy="@Bool(_busy)">
                 <div class="play-body">
-                    @if (_rangeDraft is not null) { @RangeEditor }
                     @if (_finishConfirmation is { } confirmation && displayed.CanFinish) { @FinishPrompt(workspaceTarget, displayed, confirmation) }
                     <div class="play-nav-line" hidden="@CompactDetail" inert="@overlay">
                         @if (_compactLayout)
@@ -94,20 +93,13 @@
                 <button type="button" class="scenario-action play-labeled-button" aria-label="撮影した本文・画像へ" disabled="@ControlsDisabled" @onclick="() => OpenCapturedEventAsync(target, shot)"><CaptureIcon Name="Image" />撮影結果</button>
             </div>
         }
-        else if (_actionSuccess is { } success)
-        {
-            <span class="play-control-result play-status" role="status">@success</span>
-        }
     </text>;
 
     private RenderFragment RecordingStatus(PlayRecordingState state) => @<div class="play-record-state">
         <span role="status">@ScenarioRecordingBar.StatusLabel(RecordingDisplay)</span>
-        @if (state.PendingRange is not null) { <span class="play-status" role="status">区間の末尾を固定済み</span> }
-        else if (state.RangeStart is not null) { <span class="play-status" role="status" @ref="_rangeStatus" tabindex="-1">区間を記録中</span> }
     </div>;
 
     private RenderFragment RecordingControls(DisplayTarget target, PlayRecordingState state) => @<text>
-        @{ var draft = _rangeDraft is { Open: false } ? _rangeDraft : null; }
         @if (_compactLayout || state.CanFinish)
         {
             <button type="button" class="scenario-action scenario-action--primary" aria-label="ゲームを撮影" @ref="_screenshotButton"
@@ -115,31 +107,20 @@
                 @if (!_compactLayout) { <CaptureIcon Name="Camera" /> }撮影
             </button>
         }
-        @if (draft is not null)
+        @if (state.CanStart)
         {
-            <button type="button" class="scenario-action" @ref="_rangeDraftButton" disabled="@ControlsDisabled" @onclick="() => OpenRangeEditor(target, draft)">区間草稿を開く</button>
+            <button type="button" class="scenario-action scenario-action--primary" disabled="@ControlsDisabled" @onclick="() => StartRecordingAsync(target)">記録を開始</button>
         }
-        @if (!_compactLayout || draft is null)
+        else if (_pane == Pane.Paths && state.RangeStart is not null && state.PendingRange is null)
         {
-            @if (state.CanStart)
-            {
-                <button type="button" class="scenario-action scenario-action--primary" disabled="@ControlsDisabled" @onclick="() => StartRecordingAsync(target)">記録を開始</button>
-            }
-            else if (state.RangeStart is not null && state.PendingRange is null)
-            {
-                <button type="button" class="scenario-action" disabled="@(ControlsDisabled || !state.CanEndRange)" @onclick="() => EndRangeAsync(target)">末尾を固定</button>
-            }
-            else if (_compactLayout || state.Recording && !state.Paused && state.PendingRange is null)
-            {
-                <button type="button" class="scenario-action" @ref="_startRangeButton" disabled="@(ControlsDisabled || !state.CanStartRange || _rangeDraft is not null)" @onclick="() => StartRangeAsync(target)">区間を開始</button>
-            }
+            <button type="button" class="scenario-action" disabled="@(ControlsDisabled || !state.CanEndRange)" @onclick="() => EndRangeAsync(target)">末尾を固定</button>
+        }
+        else if (state.CanStartRange && _rangeDraft is null && !_pickingRange)
+        {
+            <button type="button" class="scenario-action" @ref="_startRangeButton" disabled="@ControlsDisabled" @onclick="() => StartRangeAsync(target)">区間を開始</button>
         }
         <button type="button" class="scenario-action" @ref="_finishButton" disabled="@ControlsDisabled" popovertarget="play-recording-tools" aria-haspopup="dialog">その他</button>
         <section id="play-recording-tools" class="play-row-actions play-recording-tools" popover="auto" role="dialog" aria-label="記録のその他の操作">
-            <h3>記録のその他の操作</h3>
-            <p>@state.Title</p>
-            <p>記録先：@state.RecordingDestinationLabel</p>
-            @if (RecordingDisplay == ScenarioRecordingDisplay.Unconfigured) { <p>PCで記録の準備をしてください。</p> }
             <div class="play-stack">
                 @if (state.CanFinish)
                 {
@@ -148,20 +129,20 @@
                     <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide"
                             disabled="@(ControlsDisabled || !state.Recording || state.Paused)" @onclick="() => BreakLivePathAsync(target)">次の本文から別経路</button>
                 }
-                @if (state.RangeStart is not null || state.PendingRange is not null)
+                @if (_pane == Pane.Paths && (state.RangeStart is not null || state.PendingRange is not null))
                 {
                     <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide" disabled="@ControlsDisabled" @onclick="() => CancelRangeAsync(target)">区間を取り消す</button>
                 }
                 @if (state.CanFinish)
                 {
-                    <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide" disabled="@ControlsDisabled" @onclick="() => OpenFinishConfirmation(target, state)">記録を終了…</button>
+                    <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide" disabled="@ControlsDisabled" @onclick="() => RequestFinishAsync(target, state)">記録を終了</button>
                 }
                 <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide">閉じる</button>
             </div>
         </section>
     </text>;
 
-    private RenderFragment FinishPrompt(DisplayTarget target, PlayRecordingState state, FinishConfirmation confirmation) => @<div class="play-draft-layer">
+    private RenderFragment FinishPrompt(DisplayTarget target, PlayRecordingState state, FinishConfirmation confirmation) => @<div class="play-finish-layer">
         <div class="play-panel play-stack" role="group" aria-label="記録終了の確認" @onkeydown="e => HandleEscape(target, e, CloseFinishConfirmation)">
             <p class="play-finish-impact" @ref="_finishImpact" tabindex="-1">「@confirmation.Title」の記録を終了します。@(confirmation.HasUnsavedRange ? "未保存の区間があります。" : "")</p>
             <div class="play-actions">
@@ -175,23 +156,21 @@
         </div>
     </div>;
 
-    private RenderFragment RangeEditor => @<div class="play-draft-layer" hidden="@(_rangeDraft?.Open != true || _finishConfirmation is not null)">
+    private RenderFragment RangeEditor => @<text>
         @if (_rangeDraft is { } draft)
         {
             var target = ForDisplay(_state!);
-            <section class="range-editor" @key="draft" hidden="@(!draft.Open)" aria-label="区間名とタグ">
-                <h3 @ref="_rangeEditorHeading" tabindex="-1">@(_finishAfterRangeSave ? "終了前に区間を保存" : "区間名とタグ")</h3>
+            <section class="scenario-range-toolbar play-stack" @key="draft" tabindex="-1" @ref="_rangeEditorHeading" aria-label="区間の保存">
                 <ScenarioRangeDraftEditor Name="@draft.Name" Tags="@draft.Tags"
                     ExistingNames="@(_ranges?.Select(range => range.Name) ?? [])" Web="true"
                     NameChanged="value => EditWorkspace(target, () => { if (ReferenceEquals(draft, _rangeDraft)) draft.Name = value; })"
                     TagsChanged="value => EditWorkspace(target, () => { if (ReferenceEquals(draft, _rangeDraft)) draft.Tags = value; })"
-                    AvailableTags="_rangeTags" SuggestedTags="_speakers" Disabled="ControlsDisabled" AutoFocus="@(draft.AutoFocus && draft.Open)"
+                    AvailableTags="_rangeTags" SuggestedTags="_speakers" Disabled="ControlsDisabled" AutoFocus="draft.AutoFocus" Finish="_finishAfterRangeSave"
                     Save="() => SaveRangeAsync(target, draft)"
-                    Close="() => CloseRangeEditor(target, draft)"
                     Discard="() => DiscardRangeEditorAsync(target, draft)" />
             </section>
         }
-    </div>;
+    </text>;
 
     private RenderFragment TextPane => @<section class="play-panel play-stack" aria-labelledby="play-text-title">
         @{ var target = ForDisplay(_state!); }
@@ -217,12 +196,9 @@
             {
                 _speakerSearch is not null ? $"話者：{_speakerSearch}" : null,
                 _textSearch is not null ? $"本文：{_textSearch}" : null,
-                _textRangeId is { } rangeId
-                    ? $"区間：{(!_rangesError && _ranges is not null && !_ranges.Any(range => range.Id == rangeId) ? "削除された区間" : RangeName(rangeId))}"
-                    : _unregisteredOnly ? "区間未登録" : null,
+                _unregisteredOnly ? "区間未登録" : null,
             }.OfType<string>().ToArray();
             <div class="play-list-top">
-                @TextPagination(target)
                 @if (!_compactLayout)
                 {
                     <button type="button" class="scenario-action play-labeled-button" disabled="@_busy" @onclick="() => JumpToLatestAsync(target)"><CaptureIcon Name="Follow" />最新へ</button>
@@ -238,10 +214,10 @@
                 }
                 <button type="button" class="scenario-action play-labeled-button play-text-tools-button" data-filtered="@(appliedFilters.Length > 0 ? "true" : null)" @ref="_textToolsButton"
                         popovertarget="play-text-tools" aria-haspopup="dialog">
-                    @if (!_compactLayout) { <CaptureIcon Name="Search" /> }検索・区間
+                    <CaptureIcon Name="Search" />検索
                 </button>
             </div>
-            <section id="play-text-tools" class="play-row-actions play-text-tools" popover="auto" role="dialog" aria-label="検索・区間">
+            <section id="play-text-tools" class="play-row-actions play-text-tools" popover="auto" role="dialog" aria-label="検索">
                 <form class="play-search" @onsubmit="() => SearchTextsAsync(target)" @onsubmit:preventDefault>
                     <input class="scenario-focus" role="searchbox" enterkeyhint="search" aria-label="本文で検索" placeholder="本文" @bind="_textSearchInput" @bind:event="oninput" disabled="@_busy" />
                     <input class="scenario-focus" role="searchbox" enterkeyhint="search" aria-label="話者で検索" placeholder="話者" @bind="_speakerSearchInput" @bind:event="oninput" disabled="@_busy" />
@@ -250,17 +226,11 @@
                 @if (_galleryItem is null)
                 {
                     <div class="play-actions">
-                        @if (!_pickingRange && !HasTextRange && _textItems is { Count: > 0 })
-                        {
-                            <button type="button" class="scenario-action play-labeled-button" disabled="@(_busy || _textError)" @onclick="() => ToggleRangePickAsync(target)"><CaptureIcon Name="Pick" />本文から区間を選ぶ</button>
-                        }
                         <button type="button" class="scenario-action play-icon-button" title="本文を更新" aria-label="本文を更新" disabled="@_busy" @onclick="() => RefreshTextAsync(target)"><CaptureIcon Name="Refresh" /></button>
-                        <button type="button" class="scenario-action play-labeled-button" aria-expanded="@Bool(_savedRangesOpen)" disabled="@_busy" @onclick="() => ToggleSavedRangesAsync(target)"><CaptureIcon Name="Range" />保存した区間</button>
                         <button type="button" class="scenario-action" aria-pressed="@Bool(_unregisteredOnly)" disabled="@_busy"
                                 @onclick="() => ToggleUnregisteredAsync(target)">区間未登録</button>
                     </div>
                 }
-                @if (_savedRangesOpen && _galleryItem is null) { @RangesPane }
                 <div class="play-actions play-tool-footer">
                     @if (_compactLayout)
                     {
@@ -270,23 +240,9 @@
                 </div>
             </section>
         }
-        @if (_pickingRange)
-        {
-            <div class="play-stack play-selection">
-                <p title="@_first?.Text">開始：@(_first?.Text ?? "未選択")</p>
-                <p title="@_last?.Text">終了：@(_last?.Text ?? "未選択")</p>
-                <div class="play-actions play-range-selection-actions">
-                    <button type="button" class="scenario-action play-labeled-button" disabled="@(_busy || !TextRangeValid || _rangeDraft is not null)" @onclick="() => PrepareTextRangeAsync(target)"><CaptureIcon Name="Save" />区間名を入力</button>
-                    <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => ToggleRangePickAsync(target)">取消</button>
-                    @if (_first is not null && _last is not null && !TextRangeValid)
-                    {
-                        <div class="play-range-selection-failure"><CaptureFailureDetails Label="端点エラー" Detail="開始より後の終了位置を選んでください。" Web="true" /></div>
-                    }
-                </div>
-            </div>
-        }
         <div class="play-text-work" data-detail-open="@(_galleryItem is not null ? "true" : null)">
-        <div class="play-text-scroll scenario-focus" @ref="_textScroller" tabindex="0" aria-label="本文一覧" data-scenario-feed-revision="@_livePageRevision">
+        <div class="play-text-scroll scenario-focus" @ref="_textScroller" tabindex="0" aria-label="本文一覧" data-scenario-feed-revision="@_livePageRevision"
+             data-scenario-older="@(_nextBefore is not null && !_textError ? "true" : null)">
         @if (_textItems is null)
         {
             @if (_textLoading && !_textError) { <ScenarioLoading Label="本文を読み込み中…" /> }
@@ -296,33 +252,33 @@
             @if (!_textError) { <p>@(_textSearch is not null || _speakerSearch is not null || _unregisteredOnly ? "一致する本文はありません。" : "本文はありません。")</p> }
         }
             <CaptureRangeFeed @key="target.Workspace" Items="@(_textItems ?? [])" Ranges="@(_ranges ?? [])" RangeName="range => RangeName(range.Id)"
-                AvailableTags="_rangeTags" SuggestedTags="_speakers" Disabled="@(ControlsDisabled || _textError)" CanEdit="@(!_pickingRange)"
-                ModulePath="/assets/scenario-live-feed.js" Web="true" ReadRange="rangeId => OpenRangeAsync(target, rangeId)"
+                DraftStart="@(_rangeDraft?.Selection.Start ?? _state?.RangeStart ?? _first?.StartPosition)" DraftEnd="@(_rangeDraft?.Selection.End ?? _first?.EndPosition)"
+                AvailableTags="_rangeTags" SuggestedTags="_speakers" Disabled="@(ControlsDisabled || _textError)"
+                CanEdit="@(!_pickingRange && _rangeDraft is null && _state?.RangeStart is null)"
+                ModulePath="/assets/scenario-live-feed.js" Web="true"
                 Save="edit => SaveFrameRangeAsync(target, edit)">
+                <DraftContent>
+                    @if (_rangeDraft is not null) { @RangeEditor }
+                    else if (_state is { RangeStart: not null } state)
+                    {
+                        <div class="scenario-range-toolbar scenario-range-frame-edit" @ref="_rangeStatus" tabindex="-1" aria-label="区間を記録中">
+                            <div class="scenario-range-frame-actions">
+                                <button type="button" class="scenario-action scenario-action--primary" disabled="@(ControlsDisabled || !state.CanEndRange)" @onclick="() => EndRangeAsync(target)">末尾を固定</button>
+                                <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => CancelRangeAsync(target)">取消</button>
+                            </div>
+                        </div>
+                    }
+                    else if (_first is { } first)
+                    {
+                        <div class="scenario-range-toolbar play-actions" aria-label="区間の始点">
+                            <span class="scenario-range-edge-text" title="@first.Text"><CaptureIcon Name="Start" />@first.Text</span>
+                            <button type="button" class="scenario-action" @onclick="ClearRangePick">取消</button>
+                        </div>
+                    }
+                </DraftContent>
                 <RowContent Context="row">
                     @{ var item = row.Source; }
-                    <article class="play-item" data-range-reading-row="@item.Id">
-                        @if (_pickingRange)
-                        {
-                            <div class="play-row-content">
-                                <div class="play-row-main">
-                                    <CaptureRowSpeaker Item="item" />
-                                    <p>@row.Text.Text</p>
-                                </div>
-                                @if (row.FirstSlice) { <CaptureImageCount Count="@ImageCount(item)" Failed="@_imageCountsFailed" /> }
-                            </div>
-                            <div class="play-actions">
-                                <button type="button" class="scenario-action play-icon-button" aria-label="ここから" aria-pressed="@Bool(_first?.StartPosition == row.Text.StartPosition)" disabled="@(_busy || _textError)" @onclick="() => EditWorkspace(target, () => PickRangeEdge(row.Text, true))"><CaptureIcon Name="Start" /></button>
-                                <button type="button" class="scenario-action play-icon-button" aria-label="ここまで" aria-pressed="@Bool(_last?.EndPosition == row.Text.EndPosition)" disabled="@(_busy || _textError)" @onclick="() => EditWorkspace(target, () => PickRangeEdge(row.Text, false))"><CaptureIcon Name="End" /></button>
-                                @if (_state?.CanFinish == true)
-                                {
-                                    <button type="button" class="scenario-action play-icon-button" title="この本文から区間を開始" aria-label="この本文から区間を開始"
-                                        @onclick="() => StartRangeFromRowAsync(target, row.Text)" disabled="@ControlsDisabled"><CaptureIcon Name="Live" /></button>
-                                }
-                            </div>
-                        }
-                        else
-                        {
+                    <article class="play-item">
                             <button type="button" class="play-row-content play-row-select scenario-focus" aria-current="@(_selectedItemId == item.Id ? "true" : null)"
                                     @ref="_rowButtons[item.Id].Open" disabled="@(_busy || _textError)" @onclick="() => OpenDetailAsync(target, row.Text)">
                                 <span class="play-row-main">
@@ -331,6 +287,20 @@
                                 </span>
                                 @if (row.FirstSlice) { <CaptureImageCount Count="@ImageCount(item)" Failed="@_imageCountsFailed" /> }
                             </button>
+                        @if (!row.EditingRange && _rangeDraft is null && _state?.RangeStart is null && !row.InRange && _first is null)
+                        {
+                            <button type="button" class="scenario-action play-icon-button play-range-edge" title="ここから" aria-label="ここから"
+                                    disabled="@(ControlsDisabled || _textError)" @onclick="() => EditWorkspace(target, () => _first = row.Text)"><CaptureIcon Name="Start" /></button>
+                            @if (_state?.CanStartRange == true && _ranges is not null && _ranges.All(range => range.End.CompareTo(row.Text.StartPosition) <= 0))
+                            {
+                                <button type="button" class="scenario-action play-icon-button" title="ここから記録区間を開始" aria-label="ここから記録区間を開始"
+                                        disabled="@(ControlsDisabled || _textError)" @onclick="() => StartRangeFromRowAsync(target, row.Text)"><CaptureIcon Name="Live" /></button>
+                            }
+                        }
+                        else if (_pickingRange && _state?.RangeStart is null && !row.InRange && _first!.StartPosition.CompareTo(row.Text.EndPosition) < 0)
+                        {
+                            <button type="button" class="scenario-action play-icon-button play-range-edge" title="ここまで" aria-label="ここまで"
+                                    disabled="@(ControlsDisabled || _textError)" @onclick="() => PrepareTextRangeAsync(target, row.Text)"><CaptureIcon Name="End" /></button>
                         }
                     </article>
                 </RowContent>
@@ -339,16 +309,6 @@
         @if (_galleryItem is not null) { @Gallery(target) }
         </div>
     </section>;
-
-    private RenderFragment TextPagination(DisplayTarget target) => @<text>
-        @if (_nextBefore is not null || _olderPages.Count > 0)
-        {
-            <div class="play-actions play-pagination" aria-label="本文のページ">
-                <button type="button" class="scenario-action play-labeled-button" disabled="@(_busy || _textError || _nextBefore is null)" @onclick="() => PageTextAsync(target, older: true)"><CaptureIcon Name="Previous" />前のページ</button>
-                <button type="button" class="scenario-action play-labeled-button" disabled="@(_busy || _textError || _olderPages.Count == 0)" @onclick="() => PageTextAsync(target, older: false)"><CaptureIcon Name="Next" />次のページ</button>
-            </div>
-        }
-    </text>;
 
     private RenderFragment TextEditor(DisplayTarget target) => @<div class="play-stack capture-occurrence-correction" role="group" aria-label="話者・分類の編集">
         @{ var item = _editItem; }
@@ -398,39 +358,7 @@
         }
     </div>;
 
-    private RenderFragment RangesPane => @<section class="play-saved-ranges play-stack" aria-labelledby="play-ranges-title">
-        @{ var target = ForDisplay(_state!); }
-        <div class="play-toolbar"><h2 id="play-ranges-title">保存した区間</h2><button type="button" class="scenario-action play-icon-button" title="区間を更新" aria-label="区間を更新" disabled="@_busy" @onclick="() => ReadForDisplayedTargetAsync(target, LoadRangesAsync)"><CaptureIcon Name="Refresh" /></button></div>
-        @if (_rangesError)
-        {
-            <div><CaptureFailureDetails Label="区間の取得失敗" Detail="区間を読み込めませんでした。区間を更新してください。" Web="true" /></div>
-        }
-        else if (_rangesLoading && _ranges is null)
-        {
-            <ScenarioLoading Label="区間を読み込み中…" />
-        }
-        else if (_ranges is { Count: 0 })
-        {
-            <p>保存した区間はありません。</p>
-        }
-        else if (_ranges is not null)
-        {
-            <ul class="play-list">
-                @foreach (var range in _ranges)
-                {
-                    <li class="play-item" @key="range.Id">
-                        <h3>@RangeName(range.Id)</h3>
-                        @if (range.Tags.Length > 0) { <p>@string.Join(" · ", range.Tags)</p> }
-                        <div class="play-actions">
-                            <button type="button" class="scenario-action play-labeled-button" disabled="@_busy" @onclick="() => OpenRangeAsync(target, range.Id)"><CaptureIcon Name="Next" />区間の本文へ</button>
-                        </div>
-                    </li>
-                }
-            </ul>
-        }
-        <div>
-            <button type="button" class="scenario-action" aria-expanded="@Bool(_savedScenesOpen)" aria-disabled="@Bool(_busy)" @onclick="() => ReadForDisplayedTargetAsync(target, ToggleSavedScenesAsync)">保存済みの手動場面</button>
-        </div>
+    private RenderFragment SavedScenes => @<section class="play-stack">
         @if (_savedScenesOpen)
         {
             @if (_scenesError)
@@ -448,11 +376,15 @@
         }
     </section>;
 
-    private RenderFragment PathsPane => @<section class="play-panel play-stack" aria-labelledby="play-paths-title">
+    private RenderFragment PathsPane => @<section class="play-panel play-stack" aria-label="フロー">
         @{ var target = ForDisplay(_state!); }
-        <div class="play-toolbar"><h2 id="play-paths-title">物語の経路</h2><button type="button" class="scenario-action play-icon-button" title="経路を更新" aria-label="経路を更新" disabled="@_busy" @onclick="() => ReadForDisplayedTargetAsync(target, LoadPathsAsync)"><CaptureIcon Name="Refresh" /></button></div>
+        <div class="play-toolbar">
+            <button type="button" class="scenario-action play-icon-button" title="経路を更新" aria-label="経路を更新" disabled="@_busy" @onclick="() => ReadForDisplayedTargetAsync(target, LoadPathsAsync)"><CaptureIcon Name="Refresh" /></button>
+            <button type="button" class="scenario-action" aria-expanded="@Bool(_savedScenesOpen)" disabled="@_busy" @onclick="() => ReadForDisplayedTargetAsync(target, ToggleSavedScenesAsync)">保存済みの手動場面</button>
+        </div>
         @if (_pathsError) { <div><CaptureFailureDetails Label="経路の取得失敗" Detail="経路を読み込めませんでした。経路を更新してください。" Web="true" /></div> }
         else if (_pathsLoading) { <ScenarioLoading Label="経路を読み込み中…" /> }
+        @if (_savedScenesOpen) { @SavedScenes }
         @if (_graph is { } graph)
         {
             var hidden = _pathsLoading || _pathsNeedReload || _pathsError;

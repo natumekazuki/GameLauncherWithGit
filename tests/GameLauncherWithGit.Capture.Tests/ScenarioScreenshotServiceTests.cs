@@ -333,6 +333,8 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         var older = await play.GetItemsAsync("game", state.Target, limit: 2, before: first.NextBefore);
         Assert.Equal(new[] { "一", "ニ" }, older.Items.Select(x => x.Text));
         Assert.False(older.HasMore);
+        var loaded = await play.GetItemsAsync("game", state.Target, limit: 2, from: older.Items[0].StartPosition);
+        Assert.Equal(new[] { "一", "ニ", "三", "四", "五" }, loaded.Items.Select(x => x.Text));
         var edit = older.Items[0];
         await play.SetSpeakerAsync("game", state.Target, edit, "真夜");
         await Assert.ThrowsAsync<InvalidOperationException>(() => play.SetSpeakerAsync("game", state.Target, edit, "古い入力"));

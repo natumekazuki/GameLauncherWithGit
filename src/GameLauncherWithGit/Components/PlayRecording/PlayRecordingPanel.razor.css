@@ -20,8 +20,6 @@
 .play-workspace { grid-template-rows: minmax(0,1fr); }
 .play-workspace[hidden] { display:none; }
 .play-body { display:flex; flex-direction:column; min-height:0; position:relative; }
-.play-draft-layer { position:absolute; inset:0; z-index:1; overflow:auto; background:var(--scenario-background); }
-.play-draft-layer[hidden] { display:none; }
 .play-view { display:flex; flex:1 1 auto; min-height:0; }
 .play-view[hidden] { display:none; }
 .play-view > .play-panel { flex:1 1 auto; display:flex; flex-direction:column; overflow:auto; }
@@ -36,7 +34,6 @@
 .play-header-result { max-inline-size:14rem; line-height:1.25; }
 .play-header[hidden], .play-nav-line[hidden] { display:none; }
 .play-text-tools:popover-open { display:grid; gap:.75rem; }
-.play-saved-ranges { border-block-start:1px solid var(--scenario-border); padding-block-start:.75rem; }
 .play-tool-footer { justify-content:flex-end; }
 .play-list-top { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
 .play-text-tools-button { margin-inline-start:auto; }
@@ -47,10 +44,9 @@
     overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
     border-radius:.25rem; background:var(--scenario-input);
 }
-.play-list-top .play-pagination { flex-wrap:nowrap; gap:.3rem; }
 .play-toolbar, .play-actions, .play-nav { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .play-toolbar { justify-content: space-between; }
-.play-panel, .play-shell ::deep .range-editor { padding:.875rem; background:var(--scenario-surface); border:1px solid var(--scenario-border); border-radius:.65rem; min-width:0; }
+.play-panel { padding:.875rem; background:var(--scenario-surface); border:1px solid var(--scenario-border); border-radius:.65rem; min-width:0; }
 .play-nav-line, .play-recording-strip, .play-recording-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
 .play-nav-line { justify-content:space-between; }
 .play-recording-strip { gap:.5rem 1rem; }
@@ -69,19 +65,15 @@
 .play-shell ::deep .play-icon-button { inline-size: 2.75rem; padding: 0; flex: none; }
 .play-shell ::deep button svg { flex: none; }
 .play-shell ::deep input:not([type=checkbox]), .play-shell ::deep select { width:100%; padding:.5rem; background:var(--scenario-input); }
-.play-shell ::deep label, .play-shell ::deep .range-editor { display: grid; gap: .4rem; min-width: 0; }
+.play-shell ::deep label { display: grid; gap: .4rem; min-width: 0; }
 .play-shell ::deep label:has(input[type=checkbox]) { display: flex; align-items: center; min-height: 2.75rem; }
-.play-shell ::deep .range-editor { gap: .75rem; }
-.play-shell ::deep .range-editor[hidden] { display:none; }
 .play-shell ::deep .scenario-range-draft-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:.5rem; }
 .play-shell ::deep .capture-tag-input button { flex-shrink: 0; }
 .play-shell ::deep .capture-tag-input input { flex: 1; }
 .play-shell ::deep .capture-tag-list button { width: auto; }
-.play-status { color:var(--play-record-state); font-weight:600; }
 .play-shell ::deep .capture-failure-announcement { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .play-shell ::deep .capture-failure-trigger { display:inline-flex; align-items:center; gap:.35rem; color:#ffc4c0; font-size:.875rem; }
 .play-text-failure ::deep .capture-failure-trigger,
-.play-range-selection-failure ::deep .capture-failure-trigger { white-space:nowrap; padding-inline:.25rem; font-size:.8125rem; }
 .play-shell ::deep .capture-failure-popover, .play-row-actions {
     width:min(28rem,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); padding:1rem;
     color:var(--scenario-text); background:var(--scenario-surface); border:1px solid var(--scenario-border);
@@ -89,10 +81,9 @@
 }
 .play-shell ::deep .capture-failure-popover p { margin:.75rem 0; white-space:pre-wrap; }
 .play-row-actions > h3 { margin-block-end:.5rem; }
-.play-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
-.play-list > li { min-width: 0; }
 .play-text-scroll ::deep .scenario-range-feed { row-gap: .5rem; }
-.play-item { display:grid; gap:.5rem; padding:.55rem .125rem; border-bottom:1px solid var(--scenario-border); }
+.play-item { display:flex; align-items:center; gap:.5rem; padding:.55rem .125rem; border-bottom:1px solid var(--scenario-border); }
+.play-item > .play-row-content { flex:1; min-width:0; }
 .play-item p { white-space: pre-wrap; }
 .play-row-main { display:grid; gap:.2rem; }
 .play-row-content { display:grid; grid-template-columns:minmax(0,68ch) auto; justify-content:start; align-items:start; gap:.35rem; text-align:start; white-space:pre-wrap; }
@@ -101,10 +92,6 @@
 .play-row-content ::deep .capture-image-count { display:inline-flex; align-items:center; gap:.25rem; color:var(--scenario-muted); font-size:.8125rem; }
 .play-shell .play-row-select:disabled { opacity:1; }
 .play-row-actions button { width:auto; }
-.play-selection { border-block:1px solid var(--scenario-border); padding-block:.75rem; }
-.play-selection > p { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.play-range-selection-actions { display:grid; grid-template-columns:max-content max-content minmax(0,1fr); }
-.play-range-selection-failure { justify-self:end; }
 .play-body ::deep .saved-scene-list { margin: 0; padding-inline-start: 1.5rem; overflow-wrap: anywhere; }
 .play-body ::deep .saved-scene-list li + li { margin-block-start: .75rem; }
 .play-shell ::deep .scenario-flow { min-width: 0; }
@@ -144,11 +131,12 @@
 .play-shell--compact .play-body { gap:.35rem; }
 .play-shell--compact .play-nav-line:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.4rem; }
 .play-shell--compact .play-nav { flex-wrap:nowrap; gap:.3rem; }
-.play-compact-dock { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.55fr) minmax(0,1fr); gap:.35rem; }
+.play-compact-dock { display:flex; gap:.35rem; }
+.play-compact-dock > button { flex:1; }
+.play-finish-layer { position:absolute; inset:0; z-index:1; overflow:auto; background:var(--scenario-background); }
 .play-compact-dock > button,.play-shell--compact .play-list-top button { white-space:nowrap; padding-inline:.4rem; }
 .play-shell--compact .play-list-top { gap:.35rem; }
 .play-shell--compact .play-applied-filters { justify-content:flex-start; }
-.play-shell--compact .play-list-top:has(.play-pagination) .play-applied-filters { order:1; flex-basis:100%; }
 .play-shell--compact :is(.play-recording-tools, .play-text-tools):popover-open {
     --play-menu-bottom:max(4rem, calc(3.5rem + env(safe-area-inset-bottom)));
     display:grid; gap:.65rem; inset:auto 0 var(--play-menu-bottom); margin-inline:auto;
@@ -161,7 +149,6 @@
 .play-shell--compact .play-text-work { min-height:0; grid-template-rows:minmax(0,1fr); gap:0; }
 .play-shell--compact .play-text-scroll { overscroll-behavior:contain; }
 .play-shell--compact .play-item { padding-block:.45rem; }
-.play-shell--compact .play-list { gap:.15rem; }
 .play-shell--compact .play-text-scroll ::deep .scenario-range-feed { row-gap: .15rem; }
 .play-shell--compact .play-text-work[data-detail-open] { grid-template-columns:minmax(0,1fr); }
 /* 更新を受け取れるよう一覧を残し、全画面詳細の下では表示しない。 */

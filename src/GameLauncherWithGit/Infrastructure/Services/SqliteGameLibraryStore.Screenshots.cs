@@ -209,26 +209,31 @@ public sealed partial class SqliteGameLibraryStore
         if (keys.Length == 0) return counts;
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
-        await using var command = connection.CreateCommand();
-        var values = new List<string>();
-        for (var i = 0; i < keys.Length; i++)
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        foreach (var batch in keys.Chunk(500))
         {
-            values.Add($"($session{i},$sequence{i})");
-            command.Parameters.AddWithValue($"$session{i}", keys[i].SessionId);
-            command.Parameters.AddWithValue($"$sequence{i}", keys[i].Sequence);
-        }
-        command.CommandText = $"""
-            WITH requested(SessionId,ReceiveSequence) AS (VALUES {string.Join(",", values)})
-            SELECT r.SessionId,r.ReceiveSequence,s.CaptureGameId,e.ReceiveSequence,COUNT(l.ImageId)
-            {RequestedScreenshotJoins}
-            GROUP BY r.SessionId,r.ReceiveSequence,s.CaptureGameId,e.ReceiveSequence
-            """;
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            if (reader.IsDBNull(2) || reader.GetInt64(2) != captureGameId || reader.IsDBNull(3))
-                throw new ArgumentException("このゲームの本文を選んでください。");
-            counts.Add(new(reader.GetInt64(0), reader.GetInt64(1)), reader.GetInt32(4));
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            var values = new List<string>();
+            for (var i = 0; i < batch.Length; i++)
+            {
+                values.Add($"($session{i},$sequence{i})");
+                command.Parameters.AddWithValue($"$session{i}", batch[i].SessionId);
+                command.Parameters.AddWithValue($"$sequence{i}", batch[i].Sequence);
+            }
+            command.CommandText = $"""
+                WITH requested(SessionId,ReceiveSequence) AS (VALUES {string.Join(",", values)})
+                SELECT r.SessionId,r.ReceiveSequence,s.CaptureGameId,e.ReceiveSequence,COUNT(l.ImageId)
+                {RequestedScreenshotJoins}
+                GROUP BY r.SessionId,r.ReceiveSequence,s.CaptureGameId,e.ReceiveSequence
+                """;
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                if (reader.IsDBNull(2) || reader.GetInt64(2) != captureGameId || reader.IsDBNull(3))
+                    throw new ArgumentException("このゲームの本文を選んでください。");
+                counts.Add(new(reader.GetInt64(0), reader.GetInt64(1)), reader.GetInt32(4));
+            }
         }
         return counts;
     }

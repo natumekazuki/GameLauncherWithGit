@@ -231,16 +231,18 @@
     font: inherit;
     font-weight: 650;
     text-align: start;
-    cursor: pointer;
     overflow-wrap: anywhere;
     min-width: 0;
 }
-.scenario-range-frame-title:hover { text-decoration: underline; }
 .scenario-range-edit-button {
     margin-inline-start: auto;
     inline-size: 2.75rem;
 }
 .scenario-range-frame-edit { display: grid; gap: .55rem; padding: .6rem; }
+.scenario-range-draft-actions, .scenario-range-row-actions { display: flex; gap: .35rem; flex-wrap: wrap; }
+.scenario-range-row-actions > button { inline-size: 2.75rem; padding: 0; }
+.scenario-range-row:has(> .scenario-range-row-actions) { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; }
+.scenario-range-row[data-range-draft] { box-shadow: inset 3px 0 #a4c8ff; background: var(--scenario-selected); }
 .scenario-range-toolbar {
     position: sticky;
     inset-block-start: 0;
@@ -271,16 +273,7 @@
     cursor: ns-resize;
     touch-action: none;
 }
-.scenario-range-edge[aria-pressed="true"] { box-shadow: inset 0 0 0 2px #8db8ff; }
+.scenario-range-edge-text { max-inline-size: 13ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scenario-range-row { position: relative; min-inline-size: 0; }
 .scenario-range-row-content { display: contents; }
 .scenario-range-row[data-range-drop] { box-shadow: inset 0 0 0 2px #8db8ff; }
-.scenario-range-target {
-    position: absolute;
-    inset: 0;
-    inline-size: 100%;
-    background: transparent;
-    border: 0;
-    cursor: crosshair;
-}
-.scenario-range-target:hover { box-shadow: inset 0 0 0 2px #8db8ff; }

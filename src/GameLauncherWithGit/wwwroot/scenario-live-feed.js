@@ -22,21 +22,40 @@ export function restore(element, top) {
     if (canScroll(element)) element.scrollTop = top;
 }
 
-/** 区間所属の変更でページを再構成する前に、表示先頭の本文と相対位置を控える。 */
+const historyReaders = new WeakMap();
+
+export function observeOlderText(element, receiver) {
+    const events = new AbortController();
+    historyReaders.set(element, events);
+    let reading = false;
+    element.addEventListener("scroll", async () => {
+        if (reading || element.scrollTop > 120 || element.dataset.scenarioOlder !== "true" || !canScroll(element)) return;
+        reading = true;
+        try { await receiver.invokeMethodAsync("ReadOlderTextAsync"); }
+        finally { reading = false; }
+    }, { signal: events.signal, passive: true });
+}
+
+export function unobserveOlderText(element) {
+    historyReaders.get(element)?.abort();
+    historyReaders.delete(element);
+}
+
+/** 表示先頭の本文と相対位置を控える。 */
 export function rangeReadingAnchor(element) {
     if (!canScroll(element)) return null;
     const top = element.getBoundingClientRect().top + element.clientTop;
-    const row = Array.from(element.querySelectorAll("[data-range-reading-row]"))
+    const row = Array.from(element.querySelectorAll("[data-scenario-range-row]"))
         .find(item => item.getBoundingClientRect().bottom > top);
     if (!row) return null;
-    return { itemId: row.dataset.rangeReadingRow, offset: row.getBoundingClientRect().top - top, scrollTop: element.scrollTop };
+    return { itemId: row.dataset.scenarioRangeRow, offset: row.getBoundingClientRect().top - top, scrollTop: element.scrollTop };
 }
 
 /** 同じ本文がページに残っていれば相対位置を、残っていなければ元のスクロール量を復元する。 */
 export function restoreRangeReadingAnchor(element, anchor) {
     if (!canScroll(element)) return;
-    const row = Array.from(element.querySelectorAll("[data-range-reading-row]"))
-        .find(item => item.dataset.rangeReadingRow === anchor.itemId);
+    const row = Array.from(element.querySelectorAll("[data-scenario-range-row]"))
+        .find(item => item.dataset.scenarioRangeRow === anchor.itemId);
     element.scrollTop = row
         ? element.scrollTop + row.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientTop - anchor.offset
         : anchor.scrollTop;
