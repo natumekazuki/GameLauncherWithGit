@@ -150,7 +150,7 @@
         else
         {
             <details class="scenario-range-frame-fields">
-                <summary class="scenario-focus">名前・タグ</summary>
+                <summary class="scenario-focus">名前・タグ <strong>@RangeName(edit.Range)</strong></summary>
                 <CaptureRangeFields @bind-Name="edit.Name" @bind-Tags="edit.Tags"
                                     ExistingNames="@(Ranges.Select(range => range.Name))" Web="Web"
                                     AvailableTags="AvailableTags" SuggestedTags="SuggestedTags" Disabled="Disabled" />

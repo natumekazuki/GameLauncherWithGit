@@ -252,7 +252,8 @@
     max-block-size: min(40dvh, 16rem);
     overflow: auto;
 }
-.scenario-range-frame-fields > summary { padding: .25rem 0; cursor: pointer; }
+.scenario-range-frame-fields > summary { padding: .25rem 0; cursor: pointer; overflow-wrap: anywhere; }
+.scenario-range-frame-fields > summary > strong { margin-inline-start: .5rem; }
 .scenario-range-frame-fields[open] > summary { margin-block-end: .5rem; }
 .scenario-range-edge {
     display: flex;
