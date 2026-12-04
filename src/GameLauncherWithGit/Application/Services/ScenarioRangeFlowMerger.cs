@@ -59,7 +59,7 @@ internal static class ScenarioRangeFlowMerger
                     if (!cache.TryGetValue((node.Id, span), out var body))
                     {
                         var items = await store.GetGameCaptureItemsAsync(recordId, limit: 0,
-                            interval: new(recordId, span.Start, span.End));
+                            interval: new(recordId, span.Start, span.End) { FromFlowSource = true });
                         body = items.Select((item, index) => new Row(node, span, item, index)).ToArray();
                         if (body.Length == 0) throw new InvalidOperationException("本文のある区間を選び直してください。");
                         cache.Add((node.Id, span), body);
@@ -201,6 +201,7 @@ internal static class ScenarioRangeFlowMerger
         var members = charts.SelectMany(chart => chart.NodeIds).Where(id => !ids.Contains(id)).Concat(boxes.Select(box => box.Id)).ToArray();
         return graph with
         {
+            ReplacedBoxIds = graph.ReplacedBoxIds.Concat(ids.Where(id => !id.StartsWith("merge:", StringComparison.Ordinal))).Distinct().ToArray(),
             Nodes = graph.Nodes.Where(node => !ids.Contains(node.Id)).Concat(boxes).ToArray(),
             Charts = ScenarioRangeFlowEdits.JoinCharts(graph.Charts, charts, members),
             Edges = newEdges.DistinctBy(edge => (edge.FromId, edge.ToId)).ToArray()

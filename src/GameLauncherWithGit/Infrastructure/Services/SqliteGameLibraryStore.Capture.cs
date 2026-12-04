@@ -68,10 +68,12 @@ public sealed partial class SqliteGameLibraryStore
                 FOREIGN KEY(SessionId, ReceiveSequence) REFERENCES CaptureEvents(SessionId, ReceiveSequence) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS CaptureRanges (
                 Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                CaptureGameId INTEGER NOT NULL REFERENCES CaptureGames(Id), Name TEXT NOT NULL,
+                CaptureGameId INTEGER NOT NULL REFERENCES CaptureGames(Id),
                 StartSessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id), StartSequence INTEGER NOT NULL, StartOffset INTEGER NOT NULL,
                 EndSessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id), EndSequence INTEGER NOT NULL, EndOffset INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS IX_CaptureRanges_Game ON CaptureRanges(CaptureGameId,Id);
+            CREATE TABLE IF NOT EXISTS CaptureRangeNames (
+                RangeId INTEGER PRIMARY KEY REFERENCES CaptureRanges(Id) ON DELETE CASCADE, Name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS CaptureImages (
                 Id TEXT PRIMARY KEY, PixelHash TEXT NOT NULL UNIQUE,
                 Width INTEGER NOT NULL, Height INTEGER NOT NULL);

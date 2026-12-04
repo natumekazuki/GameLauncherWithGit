@@ -96,7 +96,7 @@ public static class ScenarioRangeFlowProjector
                 var id = partitioned ? $"{prefix}/{PositionId(visit.Start)}" : prefix;
                 visit.Node = new(id, ranges[visit.RangeId].Name, visit.RangeId, visit.Start, visit.End)
                 {
-                    Sources = partitioned ? [new(visit.Start, visit.End)] : []
+                    Sources = partitioned ? [new(visit.Start, visit.End)] : [], FixedSource = partitioned
                 };
                 ChartNodes(visit.Trace.ChartId).Add(visit.Node);
                 // An overlapping slice can belong to multiple selectable saved nodes, but not to a directed edge.
@@ -131,7 +131,7 @@ public static class ScenarioRangeFlowProjector
         }).ToArray();
         return new(charts, nodes,
             edges.OrderBy(edge => edge.Value).ThenBy(edge => edge.Key.ToId, StringComparer.Ordinal)
-                .Select(edge => edge.Key).ToArray());
+                .Select(edge => edge.Key).ToArray()) { LastRangeId = ranges.Keys.DefaultIfEmpty().Max() };
     }
 
     /// <summary>Forms physical chains only from unambiguous occurrence-to-occurrence traversals.</summary>

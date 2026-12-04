@@ -9,8 +9,8 @@ public sealed partial class SqliteGameLibraryStore : IScenarioFlowDiagramStore
 {
     private static async Task EnsureScenarioFlowSchemaAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
+        await using var transaction = connection.BeginTransaction();
+        await using var command = CaptureCommand(connection, transaction, """
             CREATE TABLE IF NOT EXISTS ScenarioFlowCuts (
                 SessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id) ON DELETE CASCADE,
                 ReceiveSequence INTEGER NOT NULL, OffsetUtf16 INTEGER NOT NULL CHECK(OffsetUtf16 >= 0),
@@ -23,11 +23,64 @@ public sealed partial class SqliteGameLibraryStore : IScenarioFlowDiagramStore
                 EndSessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id) ON DELETE CASCADE,
                 EndSequence INTEGER NOT NULL, EndOffset INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS IX_ScenarioFlowRegions_Game ON ScenarioFlowRegions(CaptureGameId);
-            CREATE TABLE IF NOT EXISTS ScenarioFlowDiagrams (
+            CREATE TABLE IF NOT EXISTS ScenarioFlowVersions (
                 CaptureGameId INTEGER PRIMARY KEY REFERENCES CaptureGames(Id) ON DELETE CASCADE,
-                DiagramJson TEXT NOT NULL);
-            """;
+                Revision INTEGER NOT NULL, MatchingRevision INTEGER NOT NULL, Edit INTEGER NOT NULL, LastRangeId INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS ScenarioFlowBoxes (
+                CaptureGameId INTEGER NOT NULL REFERENCES ScenarioFlowVersions ON DELETE CASCADE,
+                Id TEXT NOT NULL, Ordinal INTEGER NOT NULL,
+                ChartId TEXT NOT NULL, ChartOrdinal INTEGER NOT NULL, MemberOrdinal INTEGER NOT NULL,
+                RangeId INTEGER REFERENCES CaptureRanges ON DELETE CASCADE,
+                SourceRangeId INTEGER, Name TEXT, PrimaryOrdinal INTEGER NOT NULL,
+                PRIMARY KEY(CaptureGameId,Id));
+            CREATE TABLE IF NOT EXISTS ScenarioFlowSources (
+                CaptureGameId INTEGER NOT NULL, BoxId TEXT NOT NULL, Ordinal INTEGER NOT NULL,
+                StartSessionId INTEGER NOT NULL, StartSequence INTEGER NOT NULL, StartOffset INTEGER NOT NULL,
+                EndSessionId INTEGER NOT NULL, EndSequence INTEGER NOT NULL, EndOffset INTEGER NOT NULL,
+                PRIMARY KEY(CaptureGameId,BoxId,Ordinal),
+                FOREIGN KEY(CaptureGameId,BoxId) REFERENCES ScenarioFlowBoxes ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS ScenarioFlowConnections (
+                CaptureGameId INTEGER NOT NULL, FromId TEXT NOT NULL, ToId TEXT NOT NULL, Ordinal INTEGER NOT NULL,
+                PRIMARY KEY(CaptureGameId,FromId,ToId),
+                FOREIGN KEY(CaptureGameId,FromId) REFERENCES ScenarioFlowBoxes ON DELETE CASCADE,
+                FOREIGN KEY(CaptureGameId,ToId) REFERENCES ScenarioFlowBoxes ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS ScenarioFlowReplacements (
+                CaptureGameId INTEGER NOT NULL REFERENCES ScenarioFlowVersions ON DELETE CASCADE,
+                BoxId TEXT NOT NULL, PRIMARY KEY(CaptureGameId,BoxId));
+            """);
         await command.ExecuteNonQueryAsync(cancellationToken);
+        await using var names = CaptureCommand(connection, transaction,
+            "SELECT 1 FROM pragma_table_info('CaptureRanges') WHERE name='Name'");
+        if (await names.ExecuteScalarAsync(cancellationToken) is not null)
+        {
+            await using var move = CaptureCommand(connection, transaction, """
+                INSERT INTO CaptureRangeNames(RangeId,Name) SELECT Id,Name FROM CaptureRanges;
+                ALTER TABLE CaptureRanges DROP COLUMN Name;
+                """);
+            await move.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await using var legacy = CaptureCommand(connection, transaction,
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ScenarioFlowDiagrams'");
+        if (await legacy.ExecuteScalarAsync(cancellationToken) is not null)
+        {
+            await using (var rows = CaptureCommand(connection, transaction, "SELECT CaptureGameId,DiagramJson FROM ScenarioFlowDiagrams"))
+            await using (var reader = await rows.ExecuteReaderAsync(cancellationToken))
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    var graph = JsonSerializer.Deserialize<ScenarioRangeFlowGraph>(reader.GetString(1), JsonOptions)!;
+                    var game = reader.GetInt64(0);
+                    var ranges = (await ReadCaptureRangesAsync(connection, transaction, game)).ToDictionary(range => range.Id);
+                    var nodes = graph.Nodes.Select(node => node.SavedRangeId is { } id &&
+                        (!ranges.TryGetValue(id, out var range) || node.Id != FormattableString.Invariant($"range:{id}") ||
+                         node.Start != range.Start || node.End != range.End) ? node with { FixedSource = true } : node).ToArray();
+                    // No edit history exists in the old graph. Keep its membership and distinguish ranges created after migration.
+                    await WriteFlowAsync(connection, transaction, game, graph with
+                        { Nodes = nodes, LastRangeId = ranges.Keys.DefaultIfEmpty().Max() }, null, cancellationToken);
+                }
+            await using var drop = CaptureCommand(connection, transaction, "DROP TABLE ScenarioFlowDiagrams");
+            await drop.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public async Task<(ScenarioRangeFlowGraph Graph, bool MatchingComplete)> GetScenarioRangeFlowAsync(long captureGameId,
@@ -59,21 +112,9 @@ public sealed partial class SqliteGameLibraryStore : IScenarioFlowDiagramStore
             expected.Edit != (saved?.Version?.Edit ?? 0))
             throw new InvalidOperationException("フローが更新されました。読み込み直してから保存してください。");
         var next = diagram with { Version = expected with { Edit = expected.Edit + 1 } };
-        await using var save = CaptureCommand(connection, transaction, """
-            INSERT INTO ScenarioFlowDiagrams(CaptureGameId,DiagramJson) VALUES($game,$json)
-            ON CONFLICT(CaptureGameId) DO UPDATE SET DiagramJson=excluded.DiagramJson
-            """, ("$game", recordId), ("$json", JsonSerializer.Serialize(next, JsonOptions)));
-        await save.ExecuteNonQueryAsync();
+        await WriteFlowAsync(connection, transaction, recordId, next, saved, default);
         await transaction.CommitAsync();
         return next;
-    }
-
-    private static async Task<ScenarioRangeFlowGraph?> ReadSavedDiagramAsync(SqliteConnection connection,
-        SqliteTransaction transaction, long recordId)
-    {
-        await using var query = CaptureCommand(connection, transaction,
-            "SELECT DiagramJson FROM ScenarioFlowDiagrams WHERE CaptureGameId=$game", ("$game", recordId));
-        return await query.ExecuteScalarAsync() is string json ? JsonSerializer.Deserialize<ScenarioRangeFlowGraph>(json, JsonOptions) : null;
     }
 
     private static async Task InsertScenarioFlowCutAsync(SqliteConnection connection, SqliteTransaction transaction,

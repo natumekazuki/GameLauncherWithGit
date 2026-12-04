@@ -28,7 +28,9 @@ public static class ScenarioRangeFlowEdits
     {
         var nodes = saved.Nodes.ToDictionary(node => node.Id);
         var charts = saved.Charts.ToList();
-        var bySession = saved.Nodes.SelectMany(node => node.ReadSources.Select(source => (node.Id, Source: source)))
+        var observationById = observed.Nodes.ToDictionary(node => node.Id);
+        var bySession = saved.Nodes.Select(node => node.FixedSource ? node : observationById.GetValueOrDefault(node.Id, node))
+            .SelectMany(node => node.ReadSources.Select(source => (node.Id, Source: source)))
             .ToLookup(entry => entry.Source.Start.SessionId);
         var endpoints = new Dictionary<string, (string From, string To)>();
         var addedIds = new HashSet<string>();
@@ -37,25 +39,26 @@ public static class ScenarioRangeFlowEdits
         {
             if (nodes.TryGetValue(node.Id, out var existing))
             {
+                endpoints[node.Id] = (node.Id, node.Id);
                 if (existing.Start != node.Start || existing.End != node.End || !existing.Sources.SequenceEqual(node.Sources))
                 {
-                    nodes[node.Id] = node;
+                    if (!existing.FixedSource) nodes[node.Id] = node;
                     addedIds.Add(node.Id);
                 }
-                else if (existing.Name != node.Name)
+                else if (!existing.FixedSource && existing.Name != node.Name)
                     nodes[node.Id] = existing with { Name = node.Name };
-                endpoints[node.Id] = (node.Id, node.Id);
                 continue;
             }
             var first = bySession[node.Start.SessionId].Where(x => x.Source.Start.CompareTo(node.Start) <= 0 &&
                 x.Source.End.CompareTo(node.Start) > 0).Select(x => x.Id).Distinct().ToArray();
             var last = bySession[node.End.SessionId].Where(x => x.Source.Start.CompareTo(node.End) < 0 &&
                 x.Source.End.CompareTo(node.End) >= 0).Select(x => x.Id).Distinct().ToArray();
-            if (first.Length == 1 && last.Length == 1)
+            if ((node.SavedRangeId is null || node.SavedRangeId <= saved.LastRangeId) && first.Length == 1 && last.Length == 1)
             {
                 endpoints[node.Id] = (last[0], first[0]);
                 continue;
             }
+            if (saved.ReplacedBoxIds.Contains(node.Id)) continue;
             addedIds.Add(node.Id);
             newNodes.Add(node.Id);
             nodes.Add(node.Id, node);
@@ -71,13 +74,14 @@ public static class ScenarioRangeFlowEdits
             else charts[existing] = charts[existing] with { NodeIds = [.. charts[existing].NodeIds, .. members] };
         }
 
-        var refreshed = saved with { Nodes = nodes.Values.ToArray(), Charts = charts };
+        var refreshed = saved with { Nodes = nodes.Values.ToArray(), Charts = charts, LastRangeId = observed.LastRangeId };
         var rematched = saved.Version!.Observation.MatchingRevision != version.MatchingRevision;
         foreach (var edge in observed.Edges)
         {
             if (!rematched && !addedIds.Contains(edge.FromId) && !addedIds.Contains(edge.ToId)) continue;
-            var from = endpoints[edge.FromId].From;
-            var to = endpoints[edge.ToId].To;
+            if (!endpoints.TryGetValue(edge.FromId, out var start) || !endpoints.TryGetValue(edge.ToId, out var end)) continue;
+            var from = start.From;
+            var to = end.To;
             if (from == to && edge.FromId != edge.ToId) continue;
             refreshed = Connect(refreshed, edge with { FromId = from, ToId = to });
         }

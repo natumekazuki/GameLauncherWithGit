@@ -28,7 +28,7 @@ public static class ScenarioFlowRangeReader
         return node =>
         {
             var sources = node.ReadSources;
-            if (node.SavedRangeId is { } id && node.Sources.Count == 0)
+            if (node.SavedRangeId is { } id && !node.FixedSource && node.Sources.Count == 0)
             {
                 if (!ranges.TryGetValue(id.ToString(CultureInfo.InvariantCulture), out var saved)) return null;
                 sources = [saved];
@@ -66,8 +66,8 @@ public static class ScenarioFlowRangeReader
         IReadOnlyList<CaptureTextItem> page;
         if (node.Sources.Count <= 1)
         {
-            var interval = node.SavedRangeId is null || node.Sources.Count == 1
-                ? new CaptureRangeSelection(recordId, node.Start, node.End) : null;
+            var interval = !node.ReferencesRange || node.Sources.Count == 1
+                ? new CaptureRangeSelection(recordId, node.Start, node.End) { FromFlowSource = true } : null;
             page = await capture.GetGameCaptureItemsAsync(recordId, limit: PageSize + 1, offset: offset,
                 rangeId: interval is null ? node.SavedRangeId : null, interval: interval);
         }
@@ -77,7 +77,7 @@ public static class ScenarioFlowRangeReader
             foreach (var source in node.Sources)
             {
                 var read = await capture.GetGameCaptureItemsAsync(recordId, limit: offset + PageSize + 1 - rows.Count,
-                    interval: new(recordId, source.Start, source.End));
+                    interval: new(recordId, source.Start, source.End) { FromFlowSource = true });
                 rows.AddRange(read.Skip(offset));
                 offset = Math.Max(0, offset - read.Count);
                 if (rows.Count > PageSize) break;

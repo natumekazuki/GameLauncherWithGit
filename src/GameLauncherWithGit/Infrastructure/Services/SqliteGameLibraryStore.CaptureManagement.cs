@@ -92,7 +92,7 @@ public sealed partial class SqliteGameLibraryStore
         await using var find = CaptureCommand(connection, transaction, "SELECT EXISTS(SELECT 1 FROM CaptureGames WHERE Id=$game)", ("$game", profileId));
         if ((long)(await find.ExecuteScalarAsync())! == 0) throw new ArgumentException("ゲームの履歴が見つかりません。");
         await using var command = CaptureCommand(connection, transaction, """
-            DELETE FROM ScenarioFlowDiagrams WHERE CaptureGameId=$game;
+            DELETE FROM ScenarioFlowVersions WHERE CaptureGameId=$game;
             DELETE FROM CaptureRanges WHERE CaptureGameId=$game;
             DELETE FROM CaptureItems WHERE SessionId IN (SELECT Id FROM CaptureSessions WHERE CaptureGameId=$game);
             DELETE FROM CaptureEvents WHERE SessionId IN (SELECT Id FROM CaptureSessions WHERE CaptureGameId=$game);
@@ -115,22 +115,36 @@ public sealed partial class SqliteGameLibraryStore
         await using var connection = await OpenConnectionAsync(default);
         await using var transaction = connection.BeginTransaction(deferred: false);
         await using var current = CaptureCommand(connection, transaction,
-            "SELECT Name FROM CaptureRanges WHERE Id=$id AND CaptureGameId=$game", ("$id", rangeId), ("$game", profileId));
+            "SELECT Name FROM CaptureRanges JOIN CaptureRangeNames ON RangeId=Id WHERE Id=$id AND CaptureGameId=$game",
+            ("$id", rangeId), ("$game", profileId));
         if (await current.ExecuteScalarAsync() is not string currentName) throw new ArgumentException("このゲームの区間を選んでください。");
         if (interval is not null)
         {
             if (interval.CaptureGameId != profileId) throw new ArgumentException("同じゲームの本文を選んでください。");
             await ValidateCaptureRangeAsync(connection, transaction, profileId, interval.Start, interval.End, rangeId);
         }
-        if (currentName != name || interval is not null)
+        if (currentName != name)
         {
+            await using var rename = CaptureCommand(connection, transaction,
+                "UPDATE CaptureRangeNames SET Name=$name WHERE RangeId=$id", ("$name", name), ("$id", rangeId));
+            await rename.ExecuteNonQueryAsync();
+            await BumpScenarioMaterialRevisionAsync(connection, transaction, profileId);
+        }
+        if (interval is not null)
+        {
+            // Refresh compares the last observed span with the next observation before restoring any removed arrows.
             await using var command = CaptureCommand(connection, transaction, """
-                UPDATE CaptureRanges SET Name=$name,
-                    StartSessionId=COALESCE($ss,StartSessionId), StartSequence=COALESCE($sq,StartSequence), StartOffset=COALESCE($so,StartOffset),
-                    EndSessionId=COALESCE($es,EndSessionId), EndSequence=COALESCE($eq,EndSequence), EndOffset=COALESCE($eo,EndOffset)
-                WHERE Id=$id
-                """, ("$name", name), ("$id", rangeId), ("$ss", interval?.Start.SessionId), ("$sq", interval?.Start.Sequence),
-                ("$so", interval?.Start.Offset), ("$es", interval?.End.SessionId), ("$eq", interval?.End.Sequence), ("$eo", interval?.End.Offset));
+                INSERT INTO ScenarioFlowSources(CaptureGameId,BoxId,Ordinal,StartSessionId,StartSequence,StartOffset,
+                    EndSessionId,EndSequence,EndOffset)
+                SELECT b.CaptureGameId,b.Id,b.PrimaryOrdinal,r.StartSessionId,r.StartSequence,r.StartOffset,r.EndSessionId,r.EndSequence,r.EndOffset
+                FROM ScenarioFlowBoxes b JOIN CaptureRanges r ON r.Id=b.RangeId
+                WHERE r.Id=$id AND (r.StartSessionId,r.StartSequence,r.StartOffset,r.EndSessionId,r.EndSequence,r.EndOffset)
+                    <> ($ss,$sq,$so,$es,$eq,$eo)
+                ON CONFLICT(CaptureGameId,BoxId,Ordinal) DO NOTHING;
+                UPDATE CaptureRanges SET StartSessionId=$ss,StartSequence=$sq,StartOffset=$so,
+                    EndSessionId=$es,EndSequence=$eq,EndOffset=$eo WHERE Id=$id;
+                """, ("$id", rangeId), ("$ss", interval.Start.SessionId), ("$sq", interval.Start.Sequence),
+                ("$so", interval.Start.Offset), ("$es", interval.End.SessionId), ("$eq", interval.End.Sequence), ("$eo", interval.End.Offset));
             await command.ExecuteNonQueryAsync();
         }
         await WriteCaptureTagsAsync(connection, transaction, profileId, rangeId, normalizedTags);
