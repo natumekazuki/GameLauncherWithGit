@@ -2,7 +2,7 @@
 
 ## 利用開始
 
-既定では無効。Windows アプリを終了し、使用中のデータディレクトリを絶対パスで指定して、リポジトリのルートから次を実行する。データディレクトリはアプリの実行形態によって異なる。検証には[隔離したデータディレクトリ](../../README.md#windows-での-ui-確認)を使う。
+既定では無効。Windows アプリを終了し、使用中のデータディレクトリを絶対パスで指定して、リポジトリのルートから次を実行する。データディレクトリはアプリの実行形態によって異なる。検証には[隔離したデータディレクトリ](../development.md#windows-での-ui-確認)を使う。
 
 ```powershell
 pwsh -File scripts/configure-scenario-mcp.ps1 -DataDirectory 'C:\path\to\app-data' -Action Enable
