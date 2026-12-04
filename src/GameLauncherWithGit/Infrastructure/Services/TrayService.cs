@@ -306,6 +306,7 @@ public sealed class TrayService : ITrayService, IDisposable
 
 	private async void ExecuteExit(IntPtr hwnd)
 	{
+		// Drain requests while their capture and matching services are still available.
 		try
 		{
 			await _serviceProvider.GetRequiredService<GameLauncherWithGit.Infrastructure.PlayRecordingWeb.PlayRecordingWebHost>().DisposeAsync();

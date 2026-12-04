@@ -20,7 +20,8 @@ public sealed partial class SqliteGameLibraryStore
     {
         await using var command = CaptureCommand(connection, transaction, """
             SELECT Id,Name,StartSessionId,StartSequence,StartOffset,EndSessionId,EndSequence,EndOffset
-            FROM CaptureRanges WHERE CaptureGameId=$game ORDER BY StartSessionId,StartSequence,StartOffset,Id
+            FROM CaptureRanges JOIN CaptureRangeNames ON RangeId=Id
+            WHERE CaptureGameId=$game ORDER BY StartSessionId,StartSequence,StartOffset,Id
             """, ("$game", profileId));
         await using var reader = await command.ExecuteReaderAsync();
         var ranges = new List<CaptureRange>();
@@ -90,11 +91,14 @@ public sealed partial class SqliteGameLibraryStore
         await using var transaction = connection.BeginTransaction(deferred: false);
         await ValidateCaptureRangeAsync(connection, transaction, profileId, start, end);
         await using var save = CaptureCommand(connection, transaction, """
-            INSERT INTO CaptureRanges(CaptureGameId,Name,StartSessionId,StartSequence,StartOffset,EndSessionId,EndSequence,EndOffset)
-            VALUES($game,$name,$ss,$sq,$so,$es,$eq,$eo) RETURNING Id
-            """, ("$game", profileId), ("$name", name), ("$ss", start.SessionId), ("$sq", start.Sequence), ("$so", start.Offset),
+            INSERT INTO CaptureRanges(CaptureGameId,StartSessionId,StartSequence,StartOffset,EndSessionId,EndSequence,EndOffset)
+            VALUES($game,$ss,$sq,$so,$es,$eq,$eo) RETURNING Id
+            """, ("$game", profileId), ("$ss", start.SessionId), ("$sq", start.Sequence), ("$so", start.Offset),
             ("$es", end.SessionId), ("$eq", end.Sequence), ("$eo", end.Offset));
         var id = (long)(await save.ExecuteScalarAsync())!;
+        await using var saveName = CaptureCommand(connection, transaction,
+            "INSERT INTO CaptureRangeNames(RangeId,Name) VALUES($id,$name)", ("$id", id), ("$name", name));
+        await saveName.ExecuteNonQueryAsync();
         await WriteCaptureTagsAsync(connection, transaction, profileId, id, normalizedTags);
         await transaction.CommitAsync();
         return id;
@@ -126,7 +130,7 @@ public sealed partial class SqliteGameLibraryStore
             ("$es", end.SessionId), ("$eq", end.Sequence), ("$eo", end.Offset));
         if ((long)(await exists.ExecuteScalarAsync())! == 0) throw new ArgumentException("本文を含む区間を選んでください。");
         await using var conflict = CaptureCommand(connection, transaction, """
-            SELECT Name FROM CaptureRanges WHERE CaptureGameId=$game
+            SELECT Name FROM CaptureRanges JOIN CaptureRangeNames ON RangeId=Id WHERE CaptureGameId=$game
             AND ($exclude IS NULL OR Id<>$exclude)
             AND (StartSessionId,StartSequence,StartOffset)<($es,$eq,$eo)
             AND (EndSessionId,EndSequence,EndOffset)>($ss,$sq,$so)
@@ -243,6 +247,13 @@ public sealed partial class SqliteGameLibraryStore
     {
         foreach (var position in new[] { interval.Start, interval.End })
         {
+            if (interval.FromFlowSource)
+            {
+                // A flow retains raw positions even when the event at an endpoint was deleted.
+                if (await CaptureOwnerAsync(connection, transaction, position.SessionId) != recordId)
+                    throw new ArgumentException("同じ記録の本文位置を選び直してください。", nameof(interval));
+                continue;
+            }
             // Resolve both endpoints under the actual read snapshot; a position from another record cannot bound this read.
             await using var query = CaptureCommand(connection, transaction, """
                 SELECT e.RawText FROM CaptureEvents e JOIN CaptureSessions s ON s.Id=e.SessionId

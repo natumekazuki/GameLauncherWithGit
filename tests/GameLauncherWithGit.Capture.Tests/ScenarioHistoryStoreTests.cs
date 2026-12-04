@@ -96,7 +96,7 @@ public sealed class ScenarioHistoryStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "一つの枝の保存・読取・全履歴消去は、その枝の本文、画像関連、区間と経路だけを対象にする"
-    // oracle = { type = "contract", ref = "Session Graph play-recording-web: scenario-branch-record-vs-profile and scenario-branch-shared-tag-removal; docs/design/scenario-extraction.md: 手動場面フロー" }
+    // oracle = { type = "contract", ref = "Session Graph play-recording-web: scenario-branch-record-vs-profile and scenario-branch-shared-tag-removal" }
     // fault = "親IDを記録保存に使い続ける、または共有repo・画像や話者を理由に別rootの本文・関連・版を漏らすか変更する"
     // observable = "記録root別スナップショット・画像ID、不可な画像/区間/出現指定の例外、消去後の別rootの資料版・話者・画像"
     // observation_boundary = "public-boundary"
@@ -227,7 +227,7 @@ public sealed class ScenarioHistoryStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "親の分類と題名を子で使い、ラベル名変更ではそのラベルが有効な記録範囲の資料版だけを進める"
-    // oracle = { type = "contract", ref = "IScenarioCaptureStore.GetCaptureLabelsAsync; Session Graph play-recording-web: scenario-branch-record-vs-profile; docs/design/scenario-extraction.md: 手動スクリーンショットと分析用zip" }
+    // oracle = { type = "contract", ref = "IScenarioCaptureStore.GetCaptureLabelsAsync; Session Graph play-recording-web: scenario-branch-record-vs-profile" }
     // fault = "枝に分類を複製する、他作品の分類を適用する、ラベル名を変更しても参照資料を失効させない、またはZIPに子レコード内部の空の題名を出す"
     // observable = "親と子の分類ID・更新後分類名、適用拒否、参照有無で分かれる資料版、ZIP manifestの作品タイトルと記録ID"
     // observation_boundary = "public-boundary"

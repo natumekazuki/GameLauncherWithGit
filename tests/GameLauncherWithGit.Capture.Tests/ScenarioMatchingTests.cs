@@ -428,7 +428,6 @@ public sealed class ScenarioMatchingTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "照合未処理snapshotでも同一原文の異なる等長選択sliceを別の本文として出力する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#連続本文照合と共通資料" }
     // fault = "未処理itemの相対offsetを全て0にして別sliceの本文を先のsliceへ置換する"
     // observable = "未準備の共通snapshotのmatchingComplete、本文ABとEF、元offset0と4"
     // observation_boundary = "component-behavior"

@@ -24,6 +24,7 @@ public static class ScenarioMaterialImageAccess
                 && x.Source.ReceiveSequence == flow.Start.Sequence && x.Source.StartUtf16 <= flow.Start.Offset
                 && x.Source.StartUtf16 + x.Source.LengthUtf16 >= flow.End.Offset);
         }
+        // Identical text can occur in different runs; sharing content never shares its attachments.
         if (occurrence is null || !occurrence.Images.Any(x => x.ImageId == request.ImageId))
             throw new UnauthorizedAccessException("選択した出現の添付画像ではありません。");
         return new(occurrence.Source.SessionId, occurrence.Source.ReceiveSequence);

@@ -6,6 +6,8 @@ public sealed record ScenarioRangeFlowGraph(IReadOnlyList<ScenarioRangeFlowChart
     IReadOnlyList<ScenarioRangeFlowNode> Nodes, IReadOnlyList<ScenarioRangeFlowEdge> Edges)
 {
     public ScenarioRangeFlowVersion? Version { get; init; }
+    internal IReadOnlyCollection<string> ReplacedBoxIds { get; init; } = [];
+    internal long LastRangeId { get; init; }
 }
 
 public sealed record ScenarioRangeFlowVersion(ScenarioMaterialVersion Observation, long Edit);
@@ -17,6 +19,8 @@ public sealed record ScenarioRangeFlowChart(string Id, IReadOnlyList<string> Nod
 public sealed record ScenarioRangeFlowNode(string Id, string Name, long? SavedRangeId, CapturePosition Start, CapturePosition End)
 {
     public IReadOnlyList<ScenarioRangeFlowSource> Sources { get; init; } = [];
+    internal bool FixedSource { get; init; }
+    internal bool ReferencesRange => SavedRangeId is not null && !FixedSource;
     [JsonIgnore] public IReadOnlyList<ScenarioRangeFlowSource> ReadSources => Sources.Count > 0 ? Sources : [new(Start, End)];
 }
 

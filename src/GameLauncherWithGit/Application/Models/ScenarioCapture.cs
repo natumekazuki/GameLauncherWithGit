@@ -51,7 +51,10 @@ public sealed record CaptureRange(long Id, long CaptureGameId, string Name, Capt
         Start.CompareTo(end) < 0 && End.CompareTo(start) > 0;
 }
 internal sealed class CaptureRangeConflictException(string message) : InvalidOperationException(message);
-public sealed record CaptureRangeSelection(long CaptureGameId, CapturePosition Start, CapturePosition End);
+public sealed record CaptureRangeSelection(long CaptureGameId, CapturePosition Start, CapturePosition End)
+{
+    internal bool FromFlowSource { get; init; }
+}
 public sealed record CaptureEventKey(long SessionId, long Sequence);
 public sealed record CaptureDeletionTarget(CaptureEventKey Key, string RawText, int ItemCount);
 /// <summary>Identifies one displayed row. A range view may clip its UTF-16 start and end within the saved item.</summary>

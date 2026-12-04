@@ -66,7 +66,7 @@ flowchart LR
   - 同期結果（成功/失敗/停止）をリポジトリ単位の履歴ストアへ記録
   - 手動の予約受付と同期の結果を分ける。手動同期と明示的な再開は自動実行の間隔を待たない。競合停止は明示的な再開まで維持し、監視やトレイの一括同期では解除しない
 - `LauncherService`
-  - OS起動確定後、ゲーム別設定に従いアプリ寿命のシナリオ抽出管理元へ開始を依頼する。起動後の状態・履歴の保存や記録開始に失敗しても起動済みと報告し、失敗した処理を区別する。抽出の保存・分類・履歴・TXTとnative境界は[シナリオ抽出設計](scenario-extraction.md)に従う。
+  - OS起動確定後、ゲーム別設定に従いアプリ寿命のシナリオ抽出管理元へ開始を依頼する。起動後の状態・履歴の保存や記録開始に失敗しても起動済みと報告し、失敗した処理を区別する。利用手順は[シナリオ抽出](scenario-extraction.md)を参照。
   - 起動前にセーブリンク（ジャンクション）を検証し、リンク先配下の全ファイルを読了して OneDrive 実体化を待つ
   - セーブリンク準備が1件でも失敗した場合はゲーム起動をブロックする
   - ゲーム起動前に `fetch` を実行し、リモート先行でなければ `add -A -> commit(差分時のみ)` を実行
@@ -237,13 +237,13 @@ sequenceDiagram
   - `game-library.db`: ゲーム設定（タイトル、実行ファイル、関連リポジトリ、サムネイルパス、状態、最終プレイ日時）
     - `GameSaveLinks` テーブル: ゲームごとのセーブリンク定義（`LocalPath`、`TargetPath`、`EnsureOnLaunch`、`OrderNo`）
     - `RepositorySyncHistory` テーブル: リポジトリ単位の同期履歴（最新50件/リポジトリ）
-    - シナリオの本文・編集・区間などは[シナリオ抽出設計](scenario-extraction.md#保存と登録削除)を参照
+    - シナリオの本文・編集・区間も保存する。[保存と登録削除](scenario-extraction.md#保存と登録削除)を参照
   - `settings.json`: 同期/通知/ログ/表示設定（自動コミット・自動プッシュの間隔分、デバウンス秒、再試行初期秒、再試行最大秒、通知抑制秒、ログ保持日数、ログ最大サイズMB、カードサイズ%、カードタイトル表示、カード同期ステータス表示、ウインドウ幅、ウインドウ高さ）
   - `logs/app-events.jsonl`: 構造化エラーログ（MonochromeMemory.Log）
   - `logs/app-events-*.jsonl`: ローテーション済みログ
   - `thumbnails/*.png`: 変換済みサムネイル
-  - `scenario-images/`: [シナリオ画像](scenario-extraction.md#手動スクリーンショットと分析用zip)
-  - `scenario-mcp.json`: [MCPを設定した場合の待受設定と秘密鍵](scenario-mcp.md#設定と寿命)
+  - `scenario-images/`: シナリオ画像
+  - `scenario-mcp.json`: [シナリオ MCP](scenario-mcp.md#利用開始) の待受設定と秘密鍵
 - 資産
   - `Resources/AppIcon/appicon.svg` + `appiconfg.svg`: アプリ本体アイコン（ゲームパッドモチーフ）
   - `Resources/TrayIcon/tray-idle.ico`: 待機状態トレイアイコン

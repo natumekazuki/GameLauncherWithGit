@@ -68,7 +68,6 @@ public sealed class ScenarioProjectionTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "構造/完全の実JSONは同一版とIDを持ち、構造側は本文と個別話者のpropertyを省き区間話者集計とflow/範囲/分類/画像metadataを保つ"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 連続本文照合と共通資料 (共通projection・raw由来ID・Structureのproperty省略)" }
     // fault = "base型serializationで内部完全snapshotを混ぜる、機密値をnullに置く、または権限でID/版を採番し直す"
     // observable = "両公開projectionのJSON、再帰property名、本文/個別話者propertyの不在と区間話者件数、flow/範囲/画像IDと版"
     // observation_boundary = "consumer"
@@ -107,7 +106,6 @@ public sealed class ScenarioProjectionTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "タグ選択は代表が選択外でも両権限へ同じ選択出現/範囲/画像だけを出し本文検索の語は構造JSONに含めない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 連続本文照合と共通資料 (SelectionVersionの値列比較・選択内限定・検索語の省略)" }
     // fault = "共通代表の選択外ID/範囲/画像が混ざるか選択結果scopeを配列参照で比較する"
     // observable = "選択内の公開raw参照・画像/範囲ID、実構造JSON、選択版の値列比較"
     // observation_boundary = "consumer"
@@ -143,7 +141,6 @@ public sealed class ScenarioProjectionTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "先行本文除外でも残るIDを保ち、訂正は版へ反映し本文検索/タグ除外の穴を接続せずDB cutを変えない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 連続本文照合と共通資料 (raw由来ID・訂正版・選択のread-time cutとDB境界不変)" }
     // fault = "contentの連番採番でIDがずれる、訂正後に古い一致を使う、または除外本文の前後を直結する"
     // observable = "全体/選択のIDと訂正版、本文検索/タグ除外の両権限JSON/辺、読取前後の保存cut"
     // observation_boundary = "public-boundary"
@@ -201,7 +198,6 @@ public sealed class ScenarioProjectionTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "画像読取の共通検証は全文権限・同版/選択結果・正しい出現と画像関連を必要としgraph内の分割出現も同じ原文へ解決する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 連続本文照合と共通資料 (画像gate内のFull/版/scope/exact関連検証・graph分割出現)" }
     // fault = "構造権限や別出現/別画像/旧版/別scopeからの画像迂回を許すか有効なgraph部分出現を拒否する"
     // observable = "実snapshotに対する検証結果/例外と解決した原文key"
     // observation_boundary = "public-boundary"
@@ -239,7 +235,6 @@ public sealed class ScenarioProjectionTests : IDisposable
     // @test-value v2
     // kind = "contract"
     // claim = "全域では本文のない独立場面と未使用タグを保持し、有効な絞込みでは交差しない場面を除き、空の選択結果も場面/タグscopeで区別する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動場面フロー (全域と絞込み・明示metadata)" }
     // fault = "本文0件で全場面を消す、空白条件を絞込みとする、または場面/タグIDをscope比較から落とす"
     // observable = "空履歴の両tier JSON、正規化条件別のscene/tag配列とSelectionVersion値比較"
     // observation_boundary = "consumer"
@@ -275,7 +270,6 @@ public sealed class ScenarioProjectionTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "場面の複数区間参照を選択済raw区間へclipし、除外中間場面を補間せず明示manual辺だけを残し両権限で同じmetadataを返す"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動場面フロー (選択交差・manualとobserved・明示タグ公開)" }
     // fault = "場面が選択外区間/画像を連れ戻す、除外場面を跨ぐ辺を捏造する、または話者を自動tagmaster化する"
     // observable = "部分UTF16のrange.spans、scene RangeIds/TagIds、manual/observed辺と画像、実JSON禁止fieldと明示タグ名"
     // observation_boundary = "consumer"
@@ -339,7 +333,6 @@ public sealed class ScenarioProjectionTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "場面metadata変更はIDと照合完了を維持し旧版画像を失効、選択scopeの場面/タグ列改竄を拒否し、区間削除後も同場面を空で保持する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動場面フロー (資料版・選択scope・削除と画像参照)" }
     // fault = "名称/配置をIDにする、metadata変更が照合を再構築する、画像gateが旧版や場面/タグscope差を無視する、または削除区間を別本文へ付替える"
     // observable = "再投影した版/MatchingComplete/安定IDと画像検証例外、区間削除後の全域/絞込み場面"
     // observation_boundary = "public-boundary"
@@ -390,7 +383,6 @@ public sealed class ScenarioProjectionTests : IDisposable
     // @test-value v2
     // kind = "contract"
     // claim = "区間集計は選択との実交差内のDialogue itemを一度だけ数え、分類分割と同文別出現を別件にし未確定話者/非Dialogue/空区間と対象外を区別する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 区間話者集計" }
     // fault = "clipや句読点で水増しする、同文/同イベントを統合する、区間外や非Dialogueを混入する、未確定話者を人物補完する"
     // observable = "同tx読取のrange別SpeakerCounts/UnknownSpeakerDialogueCount、選択clip数、両tier JSONと版、原文/タグ不変、削除後の0件と対象外"
     // observation_boundary = "consumer"

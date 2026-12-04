@@ -224,7 +224,7 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "画像一覧・件数の読取は、実在する本文の添付なしと削除済み本文の読取失敗を区別する"
-    // oracle = { type = "contract", ref = "README.md: シナリオ抽出（履歴一覧の画像ボタンと件数取得失敗）; docs/design/scenario-extraction.md: 手動スクリーンショットと分析用ZIP" }
+    // oracle = { type = "contract", ref = "README.md: シナリオ抽出（履歴一覧の画像ボタンと件数取得失敗）" }
     // fault = "取得回が残っているだけで削除済み本文を有効とみなし、画像一覧や件数を空・ゼロで返す"
     // observable = "削除前の空の画像一覧とゼロ件、削除後の読取例外、同じ取得回に残した別本文のゼロ件"
     // observation_boundary = "public-boundary"
@@ -1136,7 +1136,6 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "ZIP内materialとtextsは全公開kind値/nullおよび64bit label IDを精度損失なく同じ文字列表現で出し、版・出現量は数値で保つ"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動スクリーンショットと分析用ZIP" }
     // fault = "出力enumが数値化する、IDをJSON numberで出して桁落ちする、またはsequence/UTF-16位置を文字列化する"
     // observable = "完成ZIPのmaterial.json、manifest.json、texts.jsonlにあるkind・label/source/versionのJSON value kindと正確な値"
     // observation_boundary = "consumer"
@@ -1217,7 +1216,6 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "構造ZIPは本文・個別話者・検索語・画像path・PNGを省きつつ、完全ZIPと同じ選択資料の版/IDと区間話者集計を出力する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動スクリーンショットと分析用ZIP; 区間話者集計" }
     // fault = "構造出力から機密propertyを出す、完全版と違う資料を再採番する、またはPNG/本文ファイルを含める"
     // observable = "両ZIPの実JSON projectionとrangesの集計、manifest contentMode/selection fields、ZIP entry names、本文/個別話者/検索語の境界"
     // observation_boundary = "consumer"
@@ -1318,7 +1316,6 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "ZIPのsceneFlowは全域では空場面と未使用tagを含み、絞込みでは交差range・参照tag・両端が残る手編集edgeだけをStructure/Full共通IDで出力する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動場面フロー" }
     // fault = "ZIP writerが別版の場面を混ぜる、絞込み外の場面/tag/edgeを残す、全域の独立場面/tagを落とす、または実在しない接続を生成する"
     // observable = "Structure/Full ZIPのmaterial.json sceneFlow、selectionVersion、version、manifest.materialVersion、および選択本文のJSON値"
     // observation_boundary = "consumer"
@@ -1443,7 +1440,6 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "画像bytesはFull levelと一致する資料版・選択scope・選択内Occurrence/ImageId関連が揃った時だけ返る"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動スクリーンショットと分析用ZIP" }
     // fault = "構造権限・古いsnapshot・別selection・無関係な画像IDでPNG bytesを返す"
     // observable = "読取結果bytes、Structure/不一致requestの拒否、添付追加後に旧version requestが拒否されること"
     // observation_boundary = "public-boundary"
@@ -1481,7 +1477,6 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "Structureまたは未定義levelの画像要求はgame・版・selection照会やmatching準備より先に拒否される"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 連続本文照合と共通資料" }
     // fault = "構造権限が無効なgame/referenceを渡して画像APIの準備・資料読取経路へ到達できる"
     // observable = "非Full levelでUnauthorizedAccessExceptionとなり、SQLite database fileが作成されない"
     // observation_boundary = "public-boundary"
@@ -1509,7 +1504,6 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "material JSON wire projection writes all 64-bit identifiers as exact strings, public kind names or null, and keeps revision/counter/UTF-16 quantities numeric"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動スクリーンショットと分析用ZIP" }
     // fault = "default enum/long serialization leaks numeric kinds or loses identifier precision, or stringifies version counters and source offsets"
     // observable = "serialized JSON property kinds and exact values for content, labels, version, occurrence and match pair references"
     // observation_boundary = "consumer"
