@@ -69,10 +69,24 @@ public sealed partial class SqliteGameLibraryStore : IScenarioFlowDiagramStore
                 {
                     var graph = JsonSerializer.Deserialize<ScenarioRangeFlowGraph>(reader.GetString(1), JsonOptions)!;
                     var game = reader.GetInt64(0);
-                    var ranges = (await ReadCaptureRangesAsync(connection, transaction, game)).ToDictionary(range => range.Id);
-                    var nodes = graph.Nodes.Select(node => node.SavedRangeId is { } id &&
-                        (!ranges.TryGetValue(id, out var range) || node.Id != FormattableString.Invariant($"range:{id}") ||
-                         node.Start != range.Start || node.End != range.End) ? node with { FixedSource = true } : node).ToArray();
+                    var savedRanges = await ReadCaptureRangesAsync(connection, transaction, game);
+                    var ranges = savedRanges.ToDictionary(range => range.Id);
+                    var parts = new Dictionary<string, ScenarioRangeFlowNode>();
+                    if (graph.Nodes.Any(node => node.SavedRangeId is not null && node.Sources.Count == 1))
+                    {
+                        var observed = await ReadObservedFlowAsync(connection, transaction, game, savedRanges, cancellationToken);
+                        parts = observed.Nodes.Where(node => node.ReferencesRange && node.Sources.Count == 1)
+                            .ToDictionary(node => node.Id);
+                    }
+                    var nodes = graph.Nodes.Select(node =>
+                    {
+                        if (node.SavedRangeId is not { } id) return node;
+                        var whole = ranges.TryGetValue(id, out var range) && node.Id == FormattableString.Invariant($"range:{id}") &&
+                            node.Start == range.Start && node.End == range.End;
+                        var partition = parts.TryGetValue(node.Id, out var part) && part.SavedRangeId == id && part.Start == node.Start &&
+                            part.End == node.End && part.Sources.SequenceEqual(node.Sources);
+                        return node with { FixedSource = !whole && !partition };
+                    }).ToArray();
                     // No edit history exists in the old graph. Keep its membership and distinguish ranges created after migration.
                     await WriteFlowAsync(connection, transaction, game, graph with
                         { Nodes = nodes, LastRangeId = ranges.Keys.DefaultIfEmpty().Max() }, null, cancellationToken);
@@ -81,6 +95,14 @@ public sealed partial class SqliteGameLibraryStore : IScenarioFlowDiagramStore
             await drop.ExecuteNonQueryAsync(cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task<ScenarioRangeFlowGraph> ReadObservedFlowAsync(SqliteConnection connection, SqliteTransaction tx,
+        long game, IReadOnlyList<CaptureRange> ranges, CancellationToken token)
+    {
+        var items = await ReadCaptureExportItemsAsync(connection, tx, game, new(), ranges);
+        var material = await ReadScenarioMaterialAsync(connection, tx, game, new(), ranges, items, token);
+        return ScenarioRangeFlowProjector.Build(material) with { Version = new(material.Version, 0) };
     }
 
     public async Task<(ScenarioRangeFlowGraph Graph, bool MatchingComplete)> GetScenarioRangeFlowAsync(long captureGameId,

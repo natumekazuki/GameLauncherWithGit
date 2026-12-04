@@ -255,9 +255,14 @@ public sealed class ScenarioRangeFlowStoreTests : IAsyncLifetime
         var joined = ScenarioRangeFlowEdits.Connect(preview, reunion.Id, bySession[four].Id);
         var saved = joined with { Edges = joined.Edges.Skip(1).ToArray() };
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var oldStart = new CapturePosition(cut, 2, 1);
+        var historical = new ScenarioRangeFlowNode($"range:{split}/{cut}:2:1", "以前の区切り", split, oldStart, new(cut, 2, 2))
+            { Sources = [new(oldStart, new(cut, 2, 2))] };
         if (fromPreview12)
         {
-            saved = saved with { Version = saved.Version! with { Edit = 7 } };
+            var last = saved.Charts[^1];
+            saved = saved with { Version = saved.Version! with { Edit = 7 }, Nodes = [.. saved.Nodes, historical],
+                Charts = [.. saved.Charts.SkipLast(1), last with { NodeIds = [.. last.NodeIds, historical.Id] }] };
             await using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString());
             await db.OpenAsync();
             await using var cmd = db.CreateCommand();
@@ -286,7 +291,7 @@ public sealed class ScenarioRangeFlowStoreTests : IAsyncLifetime
             Assert.Equal(original, await store.GetGameCaptureItemsAsync(record));
             var body = await ScenarioFlowRangeReader.ReadAsync(store, store, record, graph.Nodes.Single(n => n.Id == shared.Id), 0);
             Assert.Equal(page.Items, body.Items);
-            var part = graph.Nodes.Single(n => n.SavedRangeId == split && n.Start.Sequence == 2);
+            var part = graph.Nodes.Single(n => n.SavedRangeId == split && n.Start == new CapturePosition(cut, 2, 0));
             var arrival = await ScenarioFlowRangeReader.ReadAsync(store, store, record, part, 0);
             Assert.Equal("到着", Assert.Single(arrival.Items).Text);
             Assert.Equal(attachments, body.Attachments.ToDictionary(a => a.Event, a => Assert.Single(a.Images).ImageId));
@@ -303,6 +308,43 @@ public sealed class ScenarioRangeFlowStoreTests : IAsyncLifetime
         Assert.Equal(("庭", new CapturePosition(four, 1, 1), new CapturePosition(four, 2, 2)), (changed.Name, changed.Start, changed.End));
         Assert.Contains(new ScenarioRangeFlowEdge(reunion.Id, changed.Id), updated.Edges);
         Assert.All((await edited.GetCaptureRangesAsync(record)).Where(r => r.Id != plain), r => Assert.Equal("道", r.Name));
+        await edited.UpdateCaptureRangeAsync(record, split, "旅路", []);
+        var renamed = await edited.ReadScenarioFlowDiagramAsync(await edited.GetScenarioMaterialAsync(record, new()));
+        var parts = renamed.Nodes.Where(n => n.SavedRangeId == split && n.Id != historical.Id).OrderBy(n => n.Start).ToArray();
+        Assert.Equal(new[] { "旅路", "旅路" }, parts.Select(n => n.Name));
+        var linked = ScenarioRangeFlowEdits.Connect(renamed, reunion.Id, parts[0].Id);
+        await edited.SaveScenarioFlowDiagramAsync(record, ScenarioRangeFlowEdits.Connect(linked, parts[1].Id, changed.Id));
+        await edited.UpdateCaptureRangeAsync(record, split, "旅路", [], new(record, new(cut, 1, 1), new(cut, 2, 1)));
+        var shortened = await edited.ReadScenarioFlowDiagramAsync(await edited.GetScenarioMaterialAsync(record, new()));
+        parts = shortened.Nodes.Where(n => n.SavedRangeId == split && n.Id != historical.Id).OrderBy(n => n.Start).ToArray();
+        Assert.Equal(2, parts.Length);
+        Assert.Contains(new ScenarioRangeFlowEdge(reunion.Id, parts[0].Id), shortened.Edges);
+        Assert.Contains(new ScenarioRangeFlowEdge(parts[1].Id, changed.Id), shortened.Edges);
+        Assert.Equal("発", Assert.Single((await ScenarioFlowRangeReader.ReadAsync(edited, edited, record, parts[0], 0)).Items).Text);
+        Assert.Equal("到", Assert.Single((await ScenarioFlowRangeReader.ReadAsync(edited, edited, record, parts[1], 0)).Items).Text);
+        await edited.SaveScenarioFlowDiagramAsync(record, shortened);
+        await edited.UpdateCaptureRangeAsync(record, split, "旅路", [], new(record, new(cut, 1, 1), new(cut, 1, 2)));
+        var collapsed = await edited.ReadScenarioFlowDiagramAsync(await edited.GetScenarioMaterialAsync(record, new()));
+        var lastPart = Assert.Single(collapsed.Nodes, n => n.SavedRangeId == split && n.Id != historical.Id);
+        Assert.Contains(new ScenarioRangeFlowEdge(reunion.Id, lastPart.Id), collapsed.Edges);
+        Assert.DoesNotContain(new ScenarioRangeFlowEdge(lastPart.Id, changed.Id), collapsed.Edges);
+        await edited.UpdateCaptureRangeAsync(record, split, "旅路", [], new(record, new(cut, 1, 1), new(cut, 2, 1)));
+        var expanded = await edited.ReadScenarioFlowDiagramAsync(await edited.GetScenarioMaterialAsync(record, new()));
+        parts = expanded.Nodes.Where(n => n.SavedRangeId == split && n.Id != historical.Id).OrderBy(n => n.Start).ToArray();
+        Assert.Equal(2, parts.Length);
+        Assert.Contains(new ScenarioRangeFlowEdge(reunion.Id, parts[0].Id), expanded.Edges);
+        Assert.DoesNotContain(new ScenarioRangeFlowEdge(parts[1].Id, changed.Id), expanded.Edges);
+        await edited.DeleteCaptureRangeAsync(record, split);
+        var removed = await edited.ReadScenarioFlowDiagramAsync(await edited.GetScenarioMaterialAsync(record, new()));
+        Assert.DoesNotContain(removed.Nodes, n => n.SavedRangeId == split && n.Id != historical.Id);
+        Assert.DoesNotContain(removed.Edges, e => parts.Any(p => e.FromId == p.Id || e.ToId == p.Id));
+        if (fromPreview12)
+        {
+            var fixedPart = Assert.Single(removed.Nodes, n => n.Id == historical.Id);
+            Assert.Equal(historical.Name, fixedPart.Name);
+            Assert.Equal(historical.Sources, fixedPart.Sources);
+            Assert.Equal("着", Assert.Single((await ScenarioFlowRangeReader.ReadAsync(edited, edited, record, fixedPart, 0)).Items).Text);
+        }
         if (!fromPreview12)
         {
             await edited.UpdateCaptureRangeAsync(record, bySession[one].SavedRangeId!.Value, "元の道", ["分岐"],

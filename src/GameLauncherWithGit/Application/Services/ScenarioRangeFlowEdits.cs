@@ -23,8 +23,41 @@ public static class ScenarioRangeFlowEdits
         charts.Where(chart => !joined.Skip(1).Contains(chart))
             .Select(chart => chart == joined[0] ? chart with { NodeIds = members } : chart).ToArray();
 
+    internal static ScenarioRangeFlowGraph MoveRangeParts(ScenarioRangeFlowGraph saved, ScenarioRangeFlowGraph observed, CaptureRange range)
+    {
+        var before = saved.Nodes.Where(node => node.ReferencesRange && node.SavedRangeId == range.Id).ToArray();
+        var after = observed.Nodes.Where(node => node.SavedRangeId == range.Id).ToArray();
+        var moved = new Dictionary<string, string?>();
+        static bool Overlaps(ScenarioRangeFlowNode a, ScenarioRangeFlowNode b) =>
+            a.Start.CompareTo(b.End) < 0 && b.Start.CompareTo(a.End) < 0;
+        foreach (var old in before)
+        {
+            if (after.Any(part => part.Id == old.Id)) continue;
+            if (old.End.CompareTo(range.Start) <= 0 || old.Start.CompareTo(range.End) >= 0)
+                moved[old.Id] = null;
+            else
+            {
+                // A partition ID includes its first raw position. Keep its arrows only on the same surviving part.
+                var matches = after.Where(part => Overlaps(part, old)).ToArray();
+                if (matches.Length == 1 && before.Count(part => Overlaps(part, matches[0])) == 1 &&
+                    !saved.Nodes.Any(node => node.Id == matches[0].Id) && !saved.ReplacedBoxIds.Contains(matches[0].Id))
+                    moved[old.Id] = matches[0].Id;
+            }
+        }
+        if (moved.Count == 0) return saved;
+        string? CurrentId(string id) => moved.GetValueOrDefault(id, id);
+        return saved with
+        {
+            Nodes = saved.Nodes.Where(n => CurrentId(n.Id) is not null).Select(n => n with { Id = CurrentId(n.Id)! }).ToArray(),
+            Charts = saved.Charts.Select(c => c with { NodeIds = c.NodeIds.Select(CurrentId).OfType<string>().ToArray() })
+                .Where(c => c.NodeIds.Count > 0).ToArray(),
+            Edges = saved.Edges.Where(e => CurrentId(e.FromId) is not null && CurrentId(e.ToId) is not null)
+                .Select(e => new ScenarioRangeFlowEdge(CurrentId(e.FromId)!, CurrentId(e.ToId)!)).ToArray()
+        };
+    }
+
     internal static ScenarioRangeFlowGraph Refresh(ScenarioRangeFlowGraph saved, ScenarioRangeFlowGraph observed,
-        ScenarioMaterialVersion version)
+        ScenarioMaterialVersion version, CaptureRange? previousRange = null)
     {
         var nodes = saved.Nodes.ToDictionary(node => node.Id);
         var charts = saved.Charts.ToList();
@@ -53,7 +86,9 @@ public static class ScenarioRangeFlowEdits
                 x.Source.End.CompareTo(node.Start) > 0).Select(x => x.Id).Distinct().ToArray();
             var last = bySession[node.End.SessionId].Where(x => x.Source.Start.CompareTo(node.End) < 0 &&
                 x.Source.End.CompareTo(node.End) >= 0).Select(x => x.Id).Distinct().ToArray();
-            if ((node.SavedRangeId is null || node.SavedRangeId <= saved.LastRangeId) && first.Length == 1 && last.Length == 1)
+            var newlyIncluded = previousRange is not null && node.SavedRangeId == previousRange.Id &&
+                (node.Start.CompareTo(previousRange.End) >= 0 || node.End.CompareTo(previousRange.Start) <= 0);
+            if (!newlyIncluded && (node.SavedRangeId is null || node.SavedRangeId <= saved.LastRangeId) && first.Length == 1 && last.Length == 1)
             {
                 endpoints[node.Id] = (last[0], first[0]);
                 continue;

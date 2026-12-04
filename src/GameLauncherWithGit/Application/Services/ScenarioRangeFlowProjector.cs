@@ -96,7 +96,7 @@ public static class ScenarioRangeFlowProjector
                 var id = partitioned ? $"{prefix}/{PositionId(visit.Start)}" : prefix;
                 visit.Node = new(id, ranges[visit.RangeId].Name, visit.RangeId, visit.Start, visit.End)
                 {
-                    Sources = partitioned ? [new(visit.Start, visit.End)] : [], FixedSource = partitioned
+                    Sources = partitioned ? [new(visit.Start, visit.End)] : []
                 };
                 ChartNodes(visit.Trace.ChartId).Add(visit.Node);
                 // An overlapping slice can belong to multiple selectable saved nodes, but not to a directed edge.

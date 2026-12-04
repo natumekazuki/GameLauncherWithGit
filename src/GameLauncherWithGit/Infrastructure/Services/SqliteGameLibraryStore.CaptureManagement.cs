@@ -1,4 +1,5 @@
 using GameLauncherWithGit.Application.Models;
+using GameLauncherWithGit.Application.Services;
 using Microsoft.Data.Sqlite;
 
 namespace GameLauncherWithGit.Infrastructure.Services;
@@ -114,23 +115,22 @@ public sealed partial class SqliteGameLibraryStore
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        await using var current = CaptureCommand(connection, transaction,
-            "SELECT Name FROM CaptureRanges JOIN CaptureRangeNames ON RangeId=Id WHERE Id=$id AND CaptureGameId=$game",
-            ("$id", rangeId), ("$game", profileId));
-        if (await current.ExecuteScalarAsync() is not string currentName) throw new ArgumentException("このゲームの区間を選んでください。");
+        var ranges = await ReadCaptureRangesAsync(connection, transaction, profileId);
+        var current = ranges.FirstOrDefault(r => r.Id == rangeId) ?? throw new ArgumentException("このゲームの区間を選んでください。");
         if (interval is not null)
         {
             if (interval.CaptureGameId != profileId) throw new ArgumentException("同じゲームの本文を選んでください。");
             await ValidateCaptureRangeAsync(connection, transaction, profileId, interval.Start, interval.End, rangeId);
         }
-        if (currentName != name)
+        if (current.Name != name)
         {
             await using var rename = CaptureCommand(connection, transaction,
                 "UPDATE CaptureRangeNames SET Name=$name WHERE RangeId=$id", ("$name", name), ("$id", rangeId));
             await rename.ExecuteNonQueryAsync();
             await BumpScenarioMaterialRevisionAsync(connection, transaction, profileId);
         }
-        if (interval is not null)
+        await WriteCaptureTagsAsync(connection, transaction, profileId, rangeId, normalizedTags);
+        if (interval is not null && (current.Start != interval.Start || current.End != interval.End))
         {
             // Refresh compares the last observed span with the next observation before restoring any removed arrows.
             await using var command = CaptureCommand(connection, transaction, """
@@ -138,16 +138,30 @@ public sealed partial class SqliteGameLibraryStore
                     EndSessionId,EndSequence,EndOffset)
                 SELECT b.CaptureGameId,b.Id,b.PrimaryOrdinal,r.StartSessionId,r.StartSequence,r.StartOffset,r.EndSessionId,r.EndSequence,r.EndOffset
                 FROM ScenarioFlowBoxes b JOIN CaptureRanges r ON r.Id=b.RangeId
-                WHERE r.Id=$id AND (r.StartSessionId,r.StartSequence,r.StartOffset,r.EndSessionId,r.EndSequence,r.EndOffset)
-                    <> ($ss,$sq,$so,$es,$eq,$eo)
+                WHERE r.Id=$id
                 ON CONFLICT(CaptureGameId,BoxId,Ordinal) DO NOTHING;
                 UPDATE CaptureRanges SET StartSessionId=$ss,StartSequence=$sq,StartOffset=$so,
                     EndSessionId=$es,EndSequence=$eq,EndOffset=$eo WHERE Id=$id;
                 """, ("$id", rangeId), ("$ss", interval.Start.SessionId), ("$sq", interval.Start.Sequence),
                 ("$so", interval.Start.Offset), ("$es", interval.End.SessionId), ("$eq", interval.End.Sequence), ("$eo", interval.End.Offset));
             await command.ExecuteNonQueryAsync();
+            var saved = await ReadSavedDiagramAsync(connection, transaction, profileId);
+            if (saved is not null && saved.Nodes.Any(n => n.ReferencesRange && n.SavedRangeId == rangeId))
+            {
+                var updated = current with { Name = name, Tags = normalizedTags, Start = interval.Start, End = interval.End };
+                var observed = await ReadObservedFlowAsync(connection, transaction, profileId,
+                    ranges.Select(r => r.Id == rangeId ? updated : r).ToArray(), default);
+                if (observed.Nodes.Any(n => n.SavedRangeId == rangeId && n.Sources.Count == 1) ||
+                    saved.Nodes.Any(n => n.ReferencesRange && n.SavedRangeId == rangeId && n.Sources.Count == 1))
+                {
+                    var moved = ScenarioRangeFlowEdits.MoveRangeParts(saved, observed, updated);
+                    var version = observed.Version!.Observation;
+                    var next = ScenarioRangeFlowEdits.Refresh(moved, observed, version, current) with
+                        { Version = new(version, saved.Version!.Edit + 1) };
+                    await WriteFlowAsync(connection, transaction, profileId, next, saved, default);
+                }
+            }
         }
-        await WriteCaptureTagsAsync(connection, transaction, profileId, rangeId, normalizedTags);
         await transaction.CommitAsync();
     }
 
