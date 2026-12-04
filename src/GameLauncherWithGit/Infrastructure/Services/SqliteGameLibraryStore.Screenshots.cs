@@ -332,6 +332,7 @@ public sealed partial class SqliteGameLibraryStore
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.SelectionVersion);
         await PrepareScenarioMaterialAsync(request.CaptureGameId, cancellationToken);
+        // Keep the version and attachment checks under the same lock as the file read; cleanup can remove the file.
         await _screenshotFilesLock.WaitAsync(cancellationToken);
         try
         {

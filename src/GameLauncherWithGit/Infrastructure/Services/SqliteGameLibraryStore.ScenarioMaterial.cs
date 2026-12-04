@@ -192,7 +192,7 @@ public sealed partial class SqliteGameLibraryStore
     private static async Task<IReadOnlyList<CapturePosition>> ReadScenarioSelectionCutsAsync(SqliteConnection connection,
         SqliteTransaction transaction, long game, IReadOnlyList<CaptureTextItem> selected, CancellationToken cancellationToken)
     {
-        // Filtering may leave holes. Do not turn two selected but originally non-adjacent items into an observed edge.
+        // A filtered gap must break the projected route without changing the recorded cuts.
         var original = new Dictionary<long, (int Ordinal, int Start, int End)>();
         await using (var query = CaptureCommand(connection, transaction, """
             SELECT i.Id,i.StartUtf16,i.LengthUtf16 FROM CaptureItems i JOIN CaptureSessions s ON s.Id=i.SessionId

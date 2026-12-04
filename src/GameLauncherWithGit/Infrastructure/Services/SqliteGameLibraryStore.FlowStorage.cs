@@ -33,6 +33,7 @@ public sealed partial class SqliteGameLibraryStore
             var sources = node.Sources.ToList();
             var primary = sources.IndexOf(span);
             var range = node.SavedRangeId is { } id ? ranges.GetValueOrDefault(id) : null;
+            // A merged box keeps each run's original spans so editing an input range cannot change the saved result.
             var reference = node.ReferencesRange;
             if (reference && range is null)
                 throw new InvalidOperationException("フローが更新されました。読み込み直してから保存してください。");
