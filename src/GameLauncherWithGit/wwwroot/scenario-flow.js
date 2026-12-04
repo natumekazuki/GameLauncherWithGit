@@ -37,7 +37,8 @@ export function observeDiagram(root, receiver) {
     const options = { signal: controller.signal };
     diagrams.set(root, controller);
     let gesture, suppressClick = false;
-    const linkAt = target => target instanceof Element ? target.closest("button[data-flow-link-id]:not(:disabled)") : null;
+    const triggerAt = target => target instanceof Element
+        ? target.closest("button[data-flow-link-id]:not(:disabled), button[data-flow-node-id]") : null;
 
     function draw(x, y) {
         const button = gesture.button;
@@ -52,42 +53,67 @@ export function observeDiagram(root, receiver) {
         for (const [name, value] of Object.entries({ x1: from.x, y1: from.y, x2: to.x, y2: to.y }))
             line.setAttribute(name, value);
         root.classList.add("flow-dragging");
-        button.classList.add("flow-node-drag");
     }
 
     function finish(x, y, drop) {
         if (!gesture) return;
-        const { button, active } = gesture;
+        const { button, fromId, state, hold } = gesture;
         gesture = null;
+        clearTimeout(hold);
         root.classList.remove("flow-dragging");
         button.classList.remove("flow-node-drag");
-        if (!active) return;
+        if (state === "press") return;
         suppressClick = true;
-        if (!drop) return;
+        if (!drop || state !== "connect" || !root.hasAttribute("data-flow-drag-enabled") || !root.contains(button)) return;
         const hit = document.elementFromPoint(x, y)?.closest(".flow-node-frame");
         const target = hit?.querySelector("button[data-flow-node-id]");
-        if (target && root.contains(target) && target.dataset.flowNodeId !== button.dataset.flowLinkId)
-            receiver.invokeMethodAsync("ConnectNodesAsync", button.dataset.flowLinkId, target.dataset.flowNodeId).catch(() => {});
+        if (target && root.contains(target) && target.dataset.flowNodeId !== fromId)
+            receiver.invokeMethodAsync("ConnectNodesAsync", fromId, target.dataset.flowNodeId).catch(() => {});
     }
 
     root.addEventListener("pointerdown", event => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || !event.isPrimary || gesture) return;
         suppressClick = false;
         if (!root.hasAttribute("data-flow-drag-enabled")) return;
-        const button = linkAt(event.target);
-        if (button) gesture = { button, x: event.clientX, y: event.clientY, pointer: event.pointerId };
+        const button = triggerAt(event.target);
+        if (!button) return;
+        const fromNode = button.dataset.flowNodeId;
+        gesture = {
+            button, fromId: fromNode ?? button.dataset.flowLinkId,
+            x: event.clientX, y: event.clientY, pointer: event.pointerId, state: "press",
+            viewport: fromNode && event.pointerType === "touch" ? button.closest(".flow-viewport") : null
+        };
+        if (fromNode) gesture.hold = setTimeout(() => {
+            gesture.state = "connect";
+            button.classList.add("flow-node-drag");
+        }, 500);
     }, options);
     window.addEventListener("pointermove", event => {
         if (!gesture || gesture.pointer !== event.pointerId) return;
-        if (!gesture.active && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 6) return;
-        gesture.active = true;
-        draw(event.clientX, event.clientY);
+        const { x, y, button, hold, viewport } = gesture;
+        if (gesture.state === "press") {
+            if (Math.hypot(event.clientX - x, event.clientY - y) < 6) return;
+            clearTimeout(hold);
+            gesture.state = hold === undefined ? "connect" : "move";
+            if (gesture.state === "connect") button.classList.add("flow-node-drag");
+        }
+        if (gesture.state === "connect") draw(event.clientX, event.clientY);
+        else if (viewport) {
+            viewport.scrollBy(x - event.clientX, y - event.clientY);
+            gesture.x = event.clientX;
+            gesture.y = event.clientY;
+        }
     }, options);
     window.addEventListener("pointerup", event => {
         if (gesture?.pointer === event.pointerId) finish(event.clientX, event.clientY, true);
     }, options);
     window.addEventListener("pointercancel", event => {
         if (gesture?.pointer === event.pointerId) finish(0, 0, false);
+    }, options);
+    window.addEventListener("blur", () => finish(0, 0, false), options);
+    controller.signal.addEventListener("abort", () => finish(0, 0, false), { once: true });
+    root.addEventListener("contextmenu", event => {
+        if (gesture?.hold !== undefined) event.preventDefault();
     }, options);
 
     root.addEventListener("click", event => {

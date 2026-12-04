@@ -122,7 +122,7 @@
                         <path class="flow-edge flow-edge-preview" d="@EdgePath(from, to, Margin / 4)"
                               marker-end="@($"url(#{_highlightId})")" aria-hidden="true" />
                     }
-                    <line class="flow-drag-line" data-flow-drag-line aria-hidden="true" />
+                    <line class="flow-drag-line" data-flow-drag-line marker-end="@($"url(#{_highlightId})")" aria-hidden="true" />
                     @foreach (var node in _nodes)
                     {
                         var position = _positions[node.Id];

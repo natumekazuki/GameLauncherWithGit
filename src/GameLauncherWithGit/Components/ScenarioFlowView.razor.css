@@ -174,13 +174,14 @@
     background:var(--scenario-action-hover);
     color:var(--scenario-text);
 }
-.flow-node-from, .flow-node-to, .flow-node-drag {
+.flow-node-from, .flow-node-to, .flow-node.flow-node-drag, .flow-node-tool.flow-node-drag {
     background: var(--scenario-selected);
     box-shadow: inset 0 0 0 2px #a4c8ff;
 }
 .flow-node-to { box-shadow: inset 0 0 0 2px var(--scenario-muted); }
 .flow-node .flow-node-number { color: var(--scenario-muted); font-weight: 700; font-variant-numeric: tabular-nums; }
 .flow-node { user-select: none; -webkit-touch-callout: none; }
+.scenario-flow[data-flow-drag-enabled] .flow-node { touch-action: none; }
 .flow-node span {
     display: -webkit-box;
     -webkit-line-clamp: 2;
