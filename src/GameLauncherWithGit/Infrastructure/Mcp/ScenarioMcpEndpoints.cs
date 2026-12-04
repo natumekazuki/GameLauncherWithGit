@@ -184,6 +184,7 @@ public sealed class ScenarioMcpEndpoints(IHttpContextAccessor context, IScenario
             throw new McpException("Selection is not permitted.");
         var id = ScenarioMcpInputs.Id(gameId);
         var snapshot = await materials.GetScenarioProjectionAsync(id, selection.ToDomain(), level, cancellationToken);
+        // A stale ID must not resolve to different text after corrections or deletions.
         if (expectedVersion is not null && (expectedVersion.CaptureGameId != gameId
             || snapshot.Version.CaptureGameId != gameId
             || snapshot.Version.Revision != expectedVersion.Revision
