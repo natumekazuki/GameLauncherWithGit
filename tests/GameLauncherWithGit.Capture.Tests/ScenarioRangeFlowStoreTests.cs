@@ -463,8 +463,10 @@ public sealed class ScenarioRangeFlowStoreTests : IAsyncLifetime
         Assert.Contains(new ScenarioRangeFlowEdge(lastMerged.Id, tail.Id), (await again.GetScenarioRangeFlowAsync(record)).Graph.Edges);
     }
 
-    [Fact]
-    public async Task RegisteringPartOfASavedUnsetBoxLeavesOnlyTheRemainingBodyInThatBox()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegisteringBodyFromASavedUnsetBoxDoesNotDuplicateItAndKeepsTheManualArrow(bool whole)
     {
         var record = await CreateRecordAsync("register-head");
         var session = await AppendTraceAsync(record, ["本文Ｚ", "本文Ａ", "本文Ｂ", "本文Ｃ"]);
@@ -472,11 +474,24 @@ public sealed class ScenarioRangeFlowStoreTests : IAsyncLifetime
         var before = (await _store.GetScenarioRangeFlowAsync(record)).Graph;
         var original = Assert.Single(before.Edges);
         await _store.SaveScenarioFlowDiagramAsync(record, ScenarioRangeFlowEdits.Connect(before with { Edges = [] }, original.ToId, original.FromId));
-        var range = await _store.SaveCaptureRangeAsync(record, "登録したＡ", new(session, 2, 0), new(session, 2, 3));
+        var range = await _store.SaveCaptureRangeAsync(record, "登録した区間", new(session, 2, 0), new(session, whole ? 4 : 2, 3));
 
         await using var reopened = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Database);
         var actual = (await reopened.GetScenarioRangeFlowAsync(record)).Graph;
         var a = Assert.Single(actual.Nodes, n => n.SavedRangeId == range);
+        if (whole)
+        {
+            Assert.DoesNotContain(actual.Nodes, n => n.SavedRangeId is null);
+            Assert.Contains(new ScenarioRangeFlowEdge(a.Id, original.FromId), actual.Edges);
+            Assert.Equal(new[] { "本文Ａ", "本文Ｂ", "本文Ｃ" },
+                (await ScenarioFlowRangeReader.ReadAsync(reopened, reopened, record, a, 0)).Items.Select(i => i.Text));
+            await reopened.SaveScenarioFlowDiagramAsync(record, actual);
+            await using var again = new SqliteGameLibraryStore(NullLogger<SqliteGameLibraryStore>.Instance, Database);
+            var persisted = (await again.GetScenarioRangeFlowAsync(record)).Graph;
+            Assert.DoesNotContain(persisted.Nodes, n => n.SavedRangeId is null);
+            Assert.Contains(new ScenarioRangeFlowEdge(a.Id, original.FromId), persisted.Edges);
+            return;
+        }
         var rest = Assert.Single(actual.Nodes, n => n.SavedRangeId is null);
         Assert.Contains(new ScenarioRangeFlowEdge(a.Id, rest.Id), actual.Edges);
         Assert.Contains(new ScenarioRangeFlowEdge(rest.Id, original.FromId), actual.Edges);

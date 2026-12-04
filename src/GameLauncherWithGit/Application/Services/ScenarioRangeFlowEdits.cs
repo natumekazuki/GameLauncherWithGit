@@ -69,14 +69,15 @@ public static class ScenarioRangeFlowEdits
         {
             var observedUnset = observed.Nodes.Where(n => IsUnset(n)).ToLookup(n => n.Start.SessionId);
             var moved = new Dictionary<string, string?>();
-            // Keep saved arrows on the remaining unset body, not on the text that became a named box.
+            // Keep saved arrows on the remainder, or on the named box when the whole body was registered.
             foreach (var old in saved.Nodes.Where(n => IsUnset(n) && newlyRegistered.Any(range =>
                          range.Start.CompareTo(n.End) < 0 && n.Start.CompareTo(range.End) < 0)))
             {
-                var remainder = observedUnset[old.Start.SessionId].FirstOrDefault(n =>
-                    old.Start.CompareTo(n.Start) <= 0 && old.End.CompareTo(n.End) >= 0);
-                if (remainder is not null && remainder.Id != old.Id && !saved.Nodes.Any(n => n.Id == remainder.Id))
-                    moved[old.Id] = remainder.Id;
+                var replacement = observedUnset[old.Start.SessionId].FirstOrDefault(n =>
+                    old.Start.CompareTo(n.Start) <= 0 && old.End.CompareTo(n.End) >= 0)
+                    ?? newlyRegistered.FirstOrDefault(n => n.Start == old.Start && n.End == old.End);
+                if (replacement is not null && replacement.Id != old.Id && !saved.Nodes.Any(n => n.Id == replacement.Id))
+                    moved[old.Id] = replacement.Id;
             }
             saved = RemapBoxes(saved, moved);
         }
@@ -99,13 +100,10 @@ public static class ScenarioRangeFlowEdits
                     !existing.Sources.SequenceEqual(node.Sources);
                 if (existing.FixedSource && sourceChanged) continue;
                 endpoints[node.Id] = (node.Id, node.Id);
-                if (sourceChanged)
-                {
-                    nodes[node.Id] = node;
-                    addedIds.Add(node.Id);
-                }
+                if (sourceChanged || existing.SavedRangeId != node.SavedRangeId) nodes[node.Id] = node;
                 else if (!existing.FixedSource && existing.Name != node.Name)
                     nodes[node.Id] = existing with { Name = node.Name };
+                if (sourceChanged) addedIds.Add(node.Id);
                 continue;
             }
             var first = bySession[node.Start.SessionId].Where(x => x.Source.Start.CompareTo(node.Start) <= 0 &&
