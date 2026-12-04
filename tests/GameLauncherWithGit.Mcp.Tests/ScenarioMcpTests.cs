@@ -23,7 +23,7 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "invariant"
     // claim = "全HTTP入口は欠落・不正キーと非loopback Host/Originを拒否する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-mcp.md: 認証と二権限" }
+    // oracle = { type = "contract", ref = "9154bd0651f79d2919c34a56ba29cdfb1521213e:docs/design/scenario-mcp.md#認証と二権限" }
     // fault = "初期化やGET/DELETEだけ認証を迂回する、または任意Host/Originを許可する"
     // observable = "実loopback HTTP応答の401/403と秘密を含まない本文"
     // observation_boundary = "public-boundary"
@@ -58,7 +58,6 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "invariant"
     // claim = "既存の作品IDは従来の記録を保ち、枝の資料は別の記録範囲IDからのみ取得できる"
-    // oracle = { type = "contract", ref = "docs/design/scenario-mcp.md: ブランチ別の記録を読む" }
     // fault = "枝別のIDを作品一覧へ混ぜる、従来の記録へ枝の本文を混ぜる、別の枝の版を受け入れる"
     // observable = "公式SDKで取得した作品と範囲のID、各範囲の本文、別の枝の資料版を使った要求のエラー"
     // observation_boundary = "consumer"
@@ -123,7 +122,6 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "invariant"
     // claim = "二キーの実MCP応答とZIPは同じID/版を持ち構造keyではtool/resource/JSON経路から機密fieldを省く"
-    // oracle = { type = "contract", ref = "docs/design/scenario-mcp.md: 認証と二権限; 共通 snapshot と参照" }
     // fault = "full snapshotを構造側でserializeする、caller levelを信じる、直接ID/resource/exportで認可が抜ける"
     // observable = "公式SDKで取得したJSONのID/版一致、機密property不在、Full本文、tool/resource公開一覧"
     // observation_boundary = "consumer"
@@ -185,7 +183,6 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "invariant"
     // claim = "ID/raw参照は作品・選択・資料版を越えて再利用できず、構造キーでは本文検索できない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-mcp.md: 共通 snapshot と参照; 認証と二権限" }
     // fault = "別作品IDや選択外raw参照を解決する、旧版を無視する、本文一致を構造キーへ漏らす"
     // observable = "実MCPの選択結果とIsError、訂正後の旧版エラー"
     // observation_boundary = "consumer"
@@ -228,7 +225,7 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "invariant"
     // claim = "Fullで開始したclientの次要求も現キーで再認可しsession/stream識別子で権限を復元しない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-mcp.md: 認証と二権限" }
+    // oracle = { type = "contract", ref = "9154bd0651f79d2919c34a56ba29cdfb1521213e:docs/design/scenario-mcp.md#認証と二権限" }
     // fault = "初期化時のFull権限を保存する、旧sessionId/Last-Event-IDからFull応答を再生する"
     // observable = "同一SDK clientでキー変更後の構造JSONと無効キーHTTP拒否、再送GETの非開示"
     // observation_boundary = "consumer"
@@ -263,7 +260,6 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "invariant"
     // claim = "画像はFullかつ同作品/版/scope/出現関連だけ取得でき、structureの直接画像tool/resource/raw参照は拒否する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-mcp.md: 画像境界" }
     // fault = "画像IDだけでbytesを読む、scope/版を無視する、構造キーでもbinary resourceへ到達できる"
     // observable = "実SDK経由PNG bytes一致と不正要求のIsError/resource例外"
     // observation_boundary = "consumer"
@@ -321,7 +317,7 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "contract"
     // claim = "設定生成/ローテート/無効化は秘密を表示せず次のlistener起動でだけキーを入れ替える"
-    // oracle = { type = "contract", ref = "docs/design/scenario-mcp.md: 設定と寿命" }
+    // oracle = { type = "contract", ref = "docs/design/scenario-mcp.md#利用開始" }
     // fault = "旧キーが再起動後も通る、同じキーで両権限を生成する、無効化でlistenする、scriptが秘密を出す"
     // observable = "合成設定の検証、script exit/stdout/stderr、旧/新キーHTTP statusと無効listener Endpoint"
     // observation_boundary = "public-boundary"
@@ -365,7 +361,6 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "invariant"
     // claim = "公開schemaの整数IDは文字列で、2^53を超える返却ID/source/version/selectionを精度損失なく再投入できる"
-    // oracle = { type = "contract", ref = "docs/design/scenario-mcp.md: 共通 snapshot と参照" }
     // fault = "long IDをJSON numberとして公開し丸める、返却wire参照を内部long DTOで要求する"
     // observable = "実tools/listのID schema型、9007199254740993の往復JSON値、範囲/分類選択と数値ID拒否"
     // observation_boundary = "consumer"
@@ -467,7 +462,6 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "contract"
     // claim = "実MCPの場面/tag直接ID・resource・JSON・ZIPは両キーで同ID/版/scopeを共有し、選択外/他作品/旧版を拒否、画像は新scopeとFull認可を維持する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動場面フロー; docs/design/scenario-mcp.md: 共通 snapshot と参照" }
     // fault = "sceneFlowだけ認可projectionを迂回する、64bit場面/tag IDを丸める、画像gateがSceneIds/TagIdsを比較しない、またはmetadata編集後も旧版を解決する"
     // observable = "公式SDKの場面/tag JSONとZIP、二権限のfield、コピーした画像要求のbytesとIsError、編集後resource拒否"
     // observation_boundary = "consumer"
@@ -549,7 +543,6 @@ public sealed class ScenarioMcpTests
     // @test-value v2
     // kind = "contract"
     // claim = "区間話者集計は共通reader/両ZIP material/公式SDKの両キーtool/resourceで同値となり、個別話者と検索/旧版認可は緩まない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 区間話者集計; docs/design/scenario-mcp.md: 認証と二権限; 共通 snapshot と参照" }
     // fault = "ZIP/MCPが別の集計を使う、区間外話者を含む、Structureが個別話者や話者検索/旧版参照を許す"
     // observable = "実HTTP SDKと両ZIPのrange JSON、64bit ID/版/scope、未確定件数、機密property不在とIsError"
     // observation_boundary = "consumer"

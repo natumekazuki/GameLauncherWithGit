@@ -733,7 +733,6 @@ public sealed class ScenarioCaptureTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "新規区間は記録先ごとの半開区間として重複を拒否し、区間未登録の判定は検索・ページ分割より先に行う"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#記録範囲の本文と任意区間" }
     // fault = "重複した同時登録が両方成功する、端の接触や同名を拒否する、全履歴の未登録本文を拾えない"
     // observable = "同一・部分・包含の拒否、接触と他記録先の許可、競合後の保存件数、ページ前後の本文"
     // observation_boundary = "public-boundary"

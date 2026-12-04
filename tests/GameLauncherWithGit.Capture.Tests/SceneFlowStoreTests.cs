@@ -42,7 +42,6 @@ public sealed class SceneFlowStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "手動場面の編集/再起動/追加本文照合でIDと手動構造を保ち、場面削除は元本文/区間/画像を消さない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動場面フロー" }
     // fault = "表示情報でIDを生成する、保存後に編集を失う、または場面削除を元記録へcascadeする"
     // observable = "公開scene snapshotのID/定義/接続、再起動と追加本文照合後の読出し、元本文/区間/画像metadata"
     // observation_boundary = "public-boundary"
@@ -94,7 +93,6 @@ public sealed class SceneFlowStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "共通タグ改名/削除は区間と場面へ反映し、削除の版更新は区間link triggerと重複せず未使用/場面のみは1回、照合状態と正規化同値の資料版を保つ"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動場面フロー" }
     // fault = "区間と場面で名前を二重保存する、話者を自動全転記する、削除で版を二重加算するか更新せず、または編集metadataで本文照合を再構築する"
     // observable = "タグID/区間名/scene TagIds/選択本文、2区間/未使用/場面のみタグ削除直前直後のRevision差分とMatching世代/完了"
     // observation_boundary = "public-boundary"
@@ -173,7 +171,6 @@ public sealed class SceneFlowStoreTests : IDisposable
     // @test-value v2
     // kind = "invariant"
     // claim = "場面参照は同作品だけを原子的に保存し、区間/本文/全履歴の削除後も手動場面/接続/作品タグを保持する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md: 手動場面フロー" }
     // fault = "他作品のrange/tag/edgeを受理する、失敗updateを部分保存する、または履歴clearで手動構造を消す"
     // observable = "拒否後と削除前後の公開scene/range/raw snapshot、資料版、再起動後の空場面"
     // observation_boundary = "public-boundary"
@@ -247,7 +244,7 @@ public sealed class SceneFlowStoreTests : IDisposable
     // @test-value v2
     // kind = "compatibility"
     // claim = "旧文字列タグの移行は作品別同名/大小文字を保って共通masterへ一度だけ移し元本文/区間/画像と照合世代を維持する"
-    // oracle = { type = "contract", ref = "README.md: 互換性とデータ保護; docs/design/scenario-extraction.md: 手動場面フロー" }
+    // oracle = { type = "contract", ref = "docs/development.md#互換性とデータ保護" }
     // fault = "作品を跨いでタグを統合する、caseを失う、原記録を再作成する、または毎起動移行を繰り返す"
     // observable = "旧schemaからの公開raw/range/image/tag読出し、資料版、再起動時の同ID/版とforeign_key_check"
     // observation_boundary = "public-boundary"
@@ -289,7 +286,7 @@ public sealed class SceneFlowStoreTests : IDisposable
     // @test-value v2
     // kind = "compatibility"
     // claim = "共通タグmigrationが失敗しても旧タグ/元記録を原子的に保持し、失敗原因解消後に同じDBを正常移行できる"
-    // oracle = { type = "contract", ref = "README.md: 互換性とデータ保護; docs/design/scenario-extraction.md: 手動場面フロー" }
+    // oracle = { type = "contract", ref = "docs/development.md#互換性とデータ保護" }
     // fault = "旧tableを移行commit前に消すか失敗を無視して部分schema/資料版を保存する"
     // observable = "合成INSERT失敗後の旧Tag列/値と元本文・版、再試行後の公開タグ読出し"
     // observation_boundary = "public-boundary"
