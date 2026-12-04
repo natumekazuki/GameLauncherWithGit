@@ -44,6 +44,11 @@ public static class ScenarioRangeFlowEdits
                     moved[old.Id] = matches[0].Id;
             }
         }
+        return RemapBoxes(saved, moved);
+    }
+
+    private static ScenarioRangeFlowGraph RemapBoxes(ScenarioRangeFlowGraph saved, IReadOnlyDictionary<string, string?> moved)
+    {
         if (moved.Count == 0) return saved;
         string? CurrentId(string id) => moved.GetValueOrDefault(id, id);
         return saved with
@@ -59,6 +64,23 @@ public static class ScenarioRangeFlowEdits
     internal static ScenarioRangeFlowGraph Refresh(ScenarioRangeFlowGraph saved, ScenarioRangeFlowGraph observed,
         ScenarioMaterialVersion version, CaptureRange? previousRange = null)
     {
+        var newlyRegistered = observed.Nodes.Where(n => n.SavedRangeId > saved.LastRangeId).ToArray();
+        if (newlyRegistered.Length > 0)
+        {
+            var observedUnset = observed.Nodes.Where(n => IsUnset(n)).ToLookup(n => n.Start.SessionId);
+            var moved = new Dictionary<string, string?>();
+            // Keep saved arrows on the remaining unset body, not on the text that became a named box.
+            foreach (var old in saved.Nodes.Where(n => IsUnset(n) && newlyRegistered.Any(range =>
+                         range.Start.CompareTo(n.End) < 0 && n.Start.CompareTo(range.End) < 0)))
+            {
+                var remainder = observedUnset[old.Start.SessionId].FirstOrDefault(n =>
+                    old.Start.CompareTo(n.Start) <= 0 && old.End.CompareTo(n.End) >= 0);
+                if (remainder is not null && remainder.Id != old.Id && !saved.Nodes.Any(n => n.Id == remainder.Id))
+                    moved[old.Id] = remainder.Id;
+            }
+            saved = RemapBoxes(saved, moved);
+        }
+
         var nodes = saved.Nodes.ToDictionary(node => node.Id);
         var charts = saved.Charts.ToList();
         var observationById = observed.Nodes.ToDictionary(node => node.Id);
@@ -68,14 +90,18 @@ public static class ScenarioRangeFlowEdits
         var endpoints = new Dictionary<string, (string From, string To)>();
         var addedIds = new HashSet<string>();
         var newNodes = new HashSet<string>();
+        var continued = new List<ScenarioRangeFlowEdge>();
         foreach (var node in observed.Nodes)
         {
             if (nodes.TryGetValue(node.Id, out var existing))
             {
+                var sourceChanged = existing.Start != node.Start || existing.End != node.End ||
+                    !existing.Sources.SequenceEqual(node.Sources);
+                if (existing.FixedSource && sourceChanged) continue;
                 endpoints[node.Id] = (node.Id, node.Id);
-                if (existing.Start != node.Start || existing.End != node.End || !existing.Sources.SequenceEqual(node.Sources))
+                if (sourceChanged)
                 {
-                    if (!existing.FixedSource) nodes[node.Id] = node;
+                    nodes[node.Id] = node;
                     addedIds.Add(node.Id);
                 }
                 else if (!existing.FixedSource && existing.Name != node.Name)
@@ -93,7 +119,31 @@ public static class ScenarioRangeFlowEdits
                 endpoints[node.Id] = (last[0], first[0]);
                 continue;
             }
-            if (saved.ReplacedBoxIds.Contains(node.Id)) continue;
+            if (saved.ReplacedBoxIds.Contains(node.Id))
+            {
+                // The old interval ID only identifies its start. Its new tail is not part of the saved merge.
+                if (IsUnset(node) && first.Length == 1 && IsMerge(first[0]))
+                {
+                    var prefix = bySession[node.Start.SessionId]
+                        .Where(x => IsMerge(x.Id) && x.Source.Start.CompareTo(node.End) < 0
+                            && x.Source.End.CompareTo(node.Start) > 0 && x.Source.End.CompareTo(node.End) < 0)
+                        .OrderByDescending(x => x.Source.End).FirstOrDefault();
+                    if (prefix.Source is not null)
+                    {
+                        var tailId = ScenarioRangeFlowProjector.UnsetNodeId(prefix.Source.End);
+                        var tail = node with { Id = tailId, Start = prefix.Source.End };
+                        if (!nodes.TryGetValue(tailId, out var oldTail))
+                        {
+                            newNodes.Add(node.Id);
+                            continued.Add(new(prefix.Id, tailId));
+                        }
+                        if (oldTail is null || oldTail.End != tail.End) addedIds.Add(node.Id);
+                        nodes[tailId] = tail;
+                        endpoints[node.Id] = (tailId, first[0]);
+                    }
+                }
+                continue;
+            }
             addedIds.Add(node.Id);
             newNodes.Add(node.Id);
             nodes.Add(node.Id, node);
@@ -103,13 +153,14 @@ public static class ScenarioRangeFlowEdits
         foreach (var chart in observed.Charts)
         {
             var existing = charts.FindIndex(current => current.Id == chart.Id);
-            var members = chart.NodeIds.Where(newNodes.Contains).ToArray();
+            var members = chart.NodeIds.Where(newNodes.Contains).Select(id => endpoints[id].From).ToArray();
             if (members.Length == 0) continue;
             if (existing < 0) charts.Add(chart with { NodeIds = members });
             else charts[existing] = charts[existing] with { NodeIds = [.. charts[existing].NodeIds, .. members] };
         }
 
         var refreshed = saved with { Nodes = nodes.Values.ToArray(), Charts = charts, LastRangeId = observed.LastRangeId };
+        foreach (var edge in continued) refreshed = Connect(refreshed, edge);
         var rematched = saved.Version!.Observation.MatchingRevision != version.MatchingRevision;
         foreach (var edge in observed.Edges)
         {
@@ -122,4 +173,7 @@ public static class ScenarioRangeFlowEdits
         }
         return refreshed;
     }
+
+    private static bool IsUnset(ScenarioRangeFlowNode node) => node.Id.StartsWith("interval:", StringComparison.Ordinal);
+    private static bool IsMerge(string id) => id.StartsWith("merge:", StringComparison.Ordinal);
 }

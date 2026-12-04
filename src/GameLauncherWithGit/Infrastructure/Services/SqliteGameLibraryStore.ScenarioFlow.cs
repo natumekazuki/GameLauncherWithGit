@@ -71,21 +71,21 @@ public sealed partial class SqliteGameLibraryStore : IScenarioFlowDiagramStore
                     var game = reader.GetInt64(0);
                     var savedRanges = await ReadCaptureRangesAsync(connection, transaction, game);
                     var ranges = savedRanges.ToDictionary(range => range.Id);
-                    var parts = new Dictionary<string, ScenarioRangeFlowNode>();
-                    if (graph.Nodes.Any(node => node.SavedRangeId is not null && node.Sources.Count == 1))
+                    var projected = new Dictionary<string, ScenarioRangeFlowNode>();
+                    if (graph.Nodes.Any(node => node.SavedRangeId is not null))
                     {
                         var observed = await ReadObservedFlowAsync(connection, transaction, game, savedRanges, cancellationToken);
-                        parts = observed.Nodes.Where(node => node.ReferencesRange && node.Sources.Count == 1)
-                            .ToDictionary(node => node.Id);
+                        projected = observed.Nodes.Where(node => node.ReferencesRange).ToDictionary(node => node.Id);
                     }
                     var nodes = graph.Nodes.Select(node =>
                     {
                         if (node.SavedRangeId is not { } id) return node;
                         var whole = ranges.TryGetValue(id, out var range) && node.Id == FormattableString.Invariant($"range:{id}") &&
                             node.Start == range.Start && node.End == range.End;
-                        var partition = parts.TryGetValue(node.Id, out var part) && part.SavedRangeId == id && part.Start == node.Start &&
+                        // A live range can start at the previous row's end, before its first projected character.
+                        var sameProjection = projected.TryGetValue(node.Id, out var part) && part.SavedRangeId == id && part.Start == node.Start &&
                             part.End == node.End && part.Sources.SequenceEqual(node.Sources);
-                        return node with { FixedSource = !whole && !partition };
+                        return node with { FixedSource = !whole && !sameProjection };
                     }).ToArray();
                     // No edit history exists in the old graph. Keep its membership and distinguish ranges created after migration.
                     await WriteFlowAsync(connection, transaction, game, graph with
