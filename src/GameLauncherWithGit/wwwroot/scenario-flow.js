@@ -37,7 +37,7 @@ export function observeDiagram(root, receiver) {
     const options = { signal: controller.signal };
     diagrams.set(root, controller);
     let gesture, suppressClick = false;
-    const nodeAt = target => target instanceof Element ? target.closest("button[data-flow-node-id]") : null;
+    const linkAt = target => target instanceof Element ? target.closest("button[data-flow-link-id]:not(:disabled)") : null;
 
     function draw(x, y) {
         const button = gesture.button;
@@ -57,24 +57,24 @@ export function observeDiagram(root, receiver) {
 
     function finish(x, y, drop) {
         if (!gesture) return;
-        const { button, active, timer } = gesture;
+        const { button, active } = gesture;
         gesture = null;
-        clearTimeout(timer);
         root.classList.remove("flow-dragging");
         button.classList.remove("flow-node-drag");
         if (!active) return;
         suppressClick = true;
         if (!drop) return;
-        const target = nodeAt(document.elementFromPoint(x, y));
-        if (target && root.contains(target) && target !== button)
-            receiver.invokeMethodAsync("ConnectNodesAsync", button.dataset.flowNodeId, target.dataset.flowNodeId).catch(() => {});
+        const hit = document.elementFromPoint(x, y)?.closest(".flow-node-frame");
+        const target = hit?.querySelector("button[data-flow-node-id]");
+        if (target && root.contains(target) && target.dataset.flowNodeId !== button.dataset.flowLinkId)
+            receiver.invokeMethodAsync("ConnectNodesAsync", button.dataset.flowLinkId, target.dataset.flowNodeId).catch(() => {});
     }
 
     root.addEventListener("pointerdown", event => {
-        if (event.pointerType === "touch" || event.button !== 0) return;
+        if (event.button !== 0) return;
         suppressClick = false;
         if (!root.hasAttribute("data-flow-drag-enabled")) return;
-        const button = nodeAt(event.target);
+        const button = linkAt(event.target);
         if (button) gesture = { button, x: event.clientX, y: event.clientY, pointer: event.pointerId };
     }, options);
     window.addEventListener("pointermove", event => {
@@ -90,39 +90,6 @@ export function observeDiagram(root, receiver) {
         if (gesture?.pointer === event.pointerId) finish(0, 0, false);
     }, options);
 
-    root.addEventListener("touchstart", event => {
-        if (event.touches.length !== 1) { finish(0, 0, false); return; }
-        suppressClick = false;
-        if (!root.hasAttribute("data-flow-drag-enabled")) return;
-        const button = nodeAt(event.target);
-        if (!button) return;
-        const touch = event.touches[0];
-        gesture = { button, x: touch.clientX, y: touch.clientY };
-        gesture.timer = setTimeout(() => {
-            gesture.active = true;
-            draw(touch.clientX, touch.clientY);
-        }, 440);
-    }, { ...options, passive: true });
-    root.addEventListener("touchmove", event => {
-        if (!gesture || gesture.pointer !== undefined) return;
-        const touch = event.touches[0];
-        if (!gesture.active) {
-            if (Math.hypot(touch.clientX - gesture.x, touch.clientY - gesture.y) > 10)
-                finish(0, 0, false);
-            return;
-        }
-        event.preventDefault();
-        draw(touch.clientX, touch.clientY);
-    }, { ...options, passive: false });
-    root.addEventListener("touchend", event => {
-        if (!gesture || gesture.pointer !== undefined) return;
-        const touch = event.changedTouches[0];
-        finish(touch.clientX, touch.clientY, true);
-    }, options);
-    root.addEventListener("touchcancel", () => finish(0, 0, false), options);
-    root.addEventListener("contextmenu", event => {
-        if (nodeAt(event.target)) event.preventDefault();
-    }, options);
     root.addEventListener("click", event => {
         if (!suppressClick || event.detail === 0) return;
         suppressClick = false;
@@ -132,6 +99,17 @@ export function observeDiagram(root, receiver) {
     root.addEventListener("keydown", event => {
         if (event.key === " " && event.target.closest(".flow-edge-action")) event.preventDefault();
     }, options);
+}
+
+export function revealNode(viewport, id) {
+    const node = viewport.querySelector(`[data-flow-node-id="${CSS.escape(id)}"]`);
+    if (!node) return;
+    const bounds = viewport.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    if (box.top < bounds.top || box.bottom > bounds.bottom)
+        viewport.scrollTop += box.top - bounds.top - (bounds.height - box.height) / 2;
+    if (box.left < bounds.left || box.right > bounds.right)
+        viewport.scrollLeft += box.left - bounds.left - (bounds.width - box.width) / 2;
 }
 
 export function unobserveDiagram(root) {

@@ -16,7 +16,7 @@ export function unobserveFeedCommands(element) {
 /** Routes the PC row's context gestures through one popover without intercepting ordinary scrolling. */
 function observeRowMenu(feed, owner, menu, options) {
     let active, touch, consumed;
-    const action = menu.querySelector('[data-capture-row-delete]');
+    const actions = [...menu.querySelectorAll('[data-capture-row-action]')];
     const hit = target => target instanceof Element ? target.closest('[data-capture-row]') : null;
     const valid = (row, scope) => scope && scope === feed.dataset.captureScope &&
         feed.dataset.captureRowMenuBlocked !== 'true' && feed.contains(row) && !row.disabled && row.getClientRects().length;
@@ -33,7 +33,10 @@ function observeRowMenu(feed, owner, menu, options) {
     function open(row, scope, x, y) {
         if (!valid(row, scope)) return false;
         active?.row.removeAttribute('aria-expanded');
-        active = { row, scope, id: row.dataset.captureRow, feedTop: feed.scrollTop, windowTop: window.scrollY };
+        const { captureRow: id, captureRowOffset: offset, captureRowRange: range } = row.dataset;
+        active = { row, scope, id, offset, range, feedTop: feed.scrollTop, windowTop: window.scrollY };
+        for (const action of actions)
+            action.hidden = action.dataset.captureRowAction !== 'delete' && action.dataset.captureRowAction !== range;
         row.setAttribute('aria-expanded', 'true');
         if (!menu.matches(':popover-open')) menu.showPopover();
         const box = menu.getBoundingClientRect();
@@ -41,7 +44,7 @@ function observeRowMenu(feed, owner, menu, options) {
         // Keyboard requests anchor to the row. Pointer requests stay near where the row was pressed.
         menu.style.left = `${Math.max(6, Math.min(x ?? anchor.left, innerWidth - box.width - 6))}px`;
         menu.style.top = `${Math.max(6, Math.min(y ?? anchor.bottom, innerHeight - box.height - 6))}px`;
-        action.focus({ preventScroll: true });
+        actions.find(action => !action.hidden).focus({ preventScroll: true });
         return true;
     }
 
@@ -106,19 +109,31 @@ function observeRowMenu(feed, owner, menu, options) {
 
     menu.addEventListener('keydown', event => {
         if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); close(true); }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            const visible = actions.filter(action => !action.hidden);
+            const next = visible.indexOf(document.activeElement) + (event.key === 'ArrowDown' ? 1 : -1);
+            event.preventDefault();
+            visible[(next + visible.length) % visible.length].focus({ preventScroll: true });
+        }
     }, options);
     menu.addEventListener('toggle', () => { if (!menu.matches(':popover-open')) close(); }, options);
-    action.addEventListener('click', () => {
+    for (const action of actions) action.addEventListener('click', () => {
         const selection = active;
+        const kind = action.dataset.captureRowAction;
         close(true);
-        if (selection && valid(selection.row, selection.scope))
+        if (!selection || !valid(selection.row, selection.scope)) return;
+        if (kind === 'delete')
             owner.invokeMethodAsync('OpenRowDeletionFromMenuAsync', selection.scope, selection.id);
+        else if (selection.row.dataset.captureRowRange === kind)
+            owner.invokeMethodAsync('UseRowRangeFromMenuAsync', selection.scope, selection.id, Number(selection.offset), kind);
     }, options);
 
     // A route change or another operation can retire the row while the native popover is open.
-    const changes = new MutationObserver(() => { if (active && !valid(active.row, active.scope)) close(); });
+    const changes = new MutationObserver(() => {
+        if (active && (!valid(active.row, active.scope) || active.row.dataset.captureRowRange !== active.range)) close();
+    });
     changes.observe(feed, { childList: true, subtree: true, attributes: true,
-        attributeFilter: ['data-capture-scope', 'data-capture-row-menu-blocked', 'disabled'] });
+        attributeFilter: ['data-capture-scope', 'data-capture-row-menu-blocked', 'data-capture-row-range', 'disabled'] });
     return () => { cancelTouch(); close(); changes.disconnect(); };
 }
 export function focusTextDetail(element) {

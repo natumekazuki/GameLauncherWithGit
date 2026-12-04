@@ -5,29 +5,25 @@ namespace GameLauncherWithGit.Components.PlayRecording;
 
 public partial class PlayRecordingPanel
 {
-    private const int TextPageSize = 24;
-    private bool _latest = true, _pickingRange, _unregisteredOnly;
+    private const int TextBatchSize = 24;
+    private bool _pickingRange => _first is not null && _rangeDraft is null;
+    private bool _unregisteredOnly;
     private bool _textError, _rangesError, _galleryError, _pathsError, _scenesError;
-    private bool _textLoading, _rangesLoading, _galleryLoading, _scenesLoading;
+    private bool _textLoading, _galleryLoading, _scenesLoading;
     private int _galleryIndex;
     private IReadOnlyList<PlayRecordingScreenshot>? _galleryImages;
-    private readonly List<CapturePosition> _olderPages = [];
     private CapturePosition? _nextBefore;
-    private CapturePosition? _pausedBefore;
     private double? _readingPosition, _restoreReadingPosition;
-    private sealed record RangeReadingAnchor(string ItemId, double Offset, double ScrollTop);
-    private RangeReadingAnchor? _restoreRangeReadingAnchor;
+    private CaptureReadingAnchor? _restoreRangeReadingAnchor;
     private string _textSearchInput = "", _speakerSearchInput = "";
     private string? _textSearch, _speakerSearch;
-    private long? _textRangeId;
-    private bool HasTextRange => _textRangeId is not null;
     private IReadOnlyList<CaptureTextItem>? _textItems;
     private IReadOnlyDictionary<CaptureEventKey, int>? _imageCounts;
     private bool _imageCountsFailed;
     private IReadOnlyList<CaptureRange>? _ranges;
     private IReadOnlyList<CaptureLabel> _labels = [];
     private IReadOnlyList<string> _rangeTags = [], _speakers = [];
-    private CaptureTextItem? _editItem, _galleryItem, _first, _last;
+    private CaptureTextItem? _editItem, _galleryItem, _first;
     private long _editLabel;
     private string _editSpeaker = "";
     private sealed class GalleryImage(string source) { public string Source { get; } = source; }
@@ -36,12 +32,12 @@ public partial class PlayRecordingPanel
     private bool _detailCopySucceeded;
     private long? _selectedItemId;
     private ScenarioRangeFlowGraph? _graph;
+    private Func<ScenarioRangeFlowNode, string[]?>? _readFlowText;
     private bool _matchingComplete;
     private ScenarioSceneFlowSnapshot? _sceneFlow;
     private bool _savedScenesOpen;
     private PlayRecordingScreenshotResult? _screenshotResult;
 
-    private bool TextRangeValid => _first is not null && _last is not null && _first.StartPosition.CompareTo(_last.EndPosition) < 0;
     private IEnumerable<CaptureLabel> LabelChoices => _labels
         .Where(x => x.Kind is CaptureKind.Dialogue or CaptureKind.Narration || x.Id == _editItem?.LabelId)
         .GroupBy(x => x.Kind).Select(g => g.FirstOrDefault(x => x.Id == _editItem?.LabelId) ?? g.First());
@@ -68,51 +64,24 @@ public partial class PlayRecordingPanel
     private void ResetTextPages()
     {
         _restoreRangeReadingAnchor = null;
-        _olderPages.Clear();
         _nextBefore = null;
-        _pausedBefore = null;
     }
-
-    private Task OpenRangeAsync(DisplayTarget target, long rangeId) => ReadForDisplayedTargetAsync(target, async () =>
-    {
-        await CloseTextToolsAsync();
-        await OpenTextViewAsync(rangeId);
-        _savedRangesOpen = false;
-        FreezeTextPage();
-        FocusAfterRender(FocusTarget.Text);
-    });
 
     /// <summary>選択した本文出現を変えず、明示操作で未絞り込みの最新ページへ移動する。</summary>
     private Task JumpToLatestAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
     {
         await CloseTextToolsAsync();
         ResetLiveTextQuery();
+        _textItems = null;
         await LoadTextAsync();
         if (!IsWorkspaceCurrent(target)) return;
         _scrollToLatest = true;
         FocusAfterRender(FocusTarget.Text);
     });
 
-    /// <summary>次の本文保存まで、明示的にページを移動するときのカーソルを固定する。</summary>
-    private void HoldPageCursor()
-    {
-        if (!_latest) return;
-        _latest = false;
-        _scrollToLatest = false;
-        FreezeTextPage();
-    }
-
-    /// <summary>Anchors the first page so that retries and editing do not jump to newer rows.</summary>
-    private void FreezeTextPage()
-    {
-        if (!_latest) _pausedBefore ??= _textItems?.LastOrDefault()?.EndPosition;
-    }
-
     /// <summary>適用中の条件だけを変え、入力済みの検索語・選択した出現・編集中の項目は維持する。</summary>
     private void ResetLiveTextQuery()
     {
-        _latest = true;
-        _textRangeId = null;
         _unregisteredOnly = false;
         _textSearch = _speakerSearch = null;
         _readingPosition = _restoreReadingPosition = null;
@@ -126,25 +95,21 @@ public partial class PlayRecordingPanel
         await CloseTextToolsAsync();
         _textSearch = Optional(_textSearchInput);
         _speakerSearch = Optional(_speakerSearchInput);
-        await OpenTextViewAsync(_textRangeId, _unregisteredOnly);
-        FreezeTextPage();
+        await OpenTextViewAsync(_unregisteredOnly);
         FocusAfterRender(FocusTarget.Text);
     });
 
     private Task ToggleUnregisteredAsync(DisplayTarget target) => ReadForDisplayedTargetAsync(target, async () =>
     {
         await CloseTextToolsAsync();
-        await OpenTextViewAsync(null, unregisteredOnly: !_unregisteredOnly);
-        FreezeTextPage();
+        await OpenTextViewAsync(!_unregisteredOnly);
         FocusAfterRender(FocusTarget.Text);
     });
 
-    private async Task OpenTextViewAsync(long? rangeId, bool unregisteredOnly = false)
+    private async Task OpenTextViewAsync(bool unregisteredOnly)
     {
         _pendingTail = null;
         _pane = Pane.Text;
-        _latest = false;
-        _textRangeId = rangeId;
         _unregisteredOnly = unregisteredOnly;
         _readingPosition = null;
         _restoreReadingPosition = null;
@@ -155,48 +120,10 @@ public partial class PlayRecordingPanel
         CloseGallery();
         ClearRangePick();
         await LoadTextAsync();
+        _scrollToLatest = true;
     }
 
-    private Task PageTextAsync(DisplayTarget target, bool older) => ReadForDisplayedTargetAsync(target, async () =>
-    {
-        if (older && _nextBefore is { } beforeOlderPage) _olderPages.Add(beforeOlderPage);
-        else if (!older && _olderPages.Count > 0) _olderPages.RemoveAt(_olderPages.Count - 1);
-        else return;
-        HoldPageCursor();
-        _pendingTail = null;
-        _restoreRangeReadingAnchor = null;
-        _textItems = null;
-        CloseTextEditor();
-        var before = _livePageRevision;
-        await LoadTextAsync();
-        if (before == _livePageRevision) _restoreReadingPosition = 0;
-    });
-
-    private async Task ToggleRangePickAsync(DisplayTarget target)
-    {
-        if (ControlsDisabled || !IsWorkspaceCurrent(target)) return;
-        if (_pickingRange) ClearRangePick();
-        else
-        {
-            _pickingRange = true;
-            CloseTextEditor();
-        }
-        await CloseTextToolsAsync();
-        FocusAfterRender(_pickingRange ? FocusTarget.Text : FocusTarget.Ranges);
-    }
-
-    private void PickRangeEdge(CaptureTextItem item, bool start)
-    {
-        if (ControlsDisabled || !_pickingRange) return;
-        if (start) _first = item;
-        else _last = item;
-    }
-
-    private void ClearRangePick()
-    {
-        _pickingRange = false;
-        _first = _last = null;
-    }
+    private void ClearRangePick() => _first = null;
 
     private void BeginTextEdit(CaptureTextItem item, bool speaker)
     {
@@ -235,7 +162,7 @@ public partial class PlayRecordingPanel
         if (!_compactLayout && _galleryItem is { } item) FocusAfterRender(FocusTarget.GalleryButton, item.Id);
         CloseTextEditor();
         CloseGallery();
-        return _compactLayout ? JumpToLatestAsync(target) : Task.CompletedTask;
+        return Task.CompletedTask;
     }
 
     private Task HandleGalleryKeyAsync(DisplayTarget target, Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args)

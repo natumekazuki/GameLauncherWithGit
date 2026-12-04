@@ -36,7 +36,6 @@
     var displayedDraftTarget = _rangeDraftTarget;
     var displayedScreenshotTarget = _screenshotSettingsTarget;
     var displayedFirst = _rangeFirst;
-    var displayedLast = _rangeLast;
     var pageFailures = PageFailures().ToArray();
     var shotStatus = Screenshots.Snapshot;
     var visibleShot = VisibleShot(shotStatus);
@@ -142,7 +141,8 @@
                         {
                             <button class="scenario-action scenario-action--primary" @onclick="() => PrepareRecordingAsync(displayedGameId, displayedWorkId)" disabled="@_busy">記録の準備</button>
                         }
-                        @if (ViewingLiveRecord && displayedPlay?.CanFinish == true)
+                        @if (ViewingLiveRecord && displayedPlay?.CanFinish == true && !_pickingRange &&
+                             (liveSnapshot.RangeStart is null || _flowOpen) && displayedPending is null)
                         {
                             var endRange = liveSnapshot.RangeStart is not null || displayedPending is not null;
                             <button type="button" class="secondary-button capture-text-button capture-live-range-button"
@@ -158,7 +158,6 @@
             {
                 <button @ref="_toolsButton" type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" aria-haspopup="dialog" disabled="@_busy"><CaptureIcon Name="Settings" />その他</button>
                 <section id="capture-tools-menu" class="capture-action-popover" popover="auto" role="dialog" aria-label="その他の操作">
-                    <h3>その他の操作</h3>
                     @if (ViewingLiveRecord && displayedPlay is { CanFinish: true })
                     {
                         <p>撮影キー：@(shotStatus.Registered ? ScenarioScreenshotService.DescribeHotkey(shotStatus.Hotkey) : "未登録")</p>
@@ -173,7 +172,7 @@
                         }
                         @if (ViewingLiveRecord && displayedPlay is { CanFinish: true })
                         {
-                            @if (liveSnapshot.RangeStart is not null || displayedPending is not null)
+                            @if (_flowOpen && (liveSnapshot.RangeStart is not null || displayedPending is not null))
                             {
                                 <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide"
                                     @onclick="() => AtScopeAsync(displayedScope, () => CancelLiveRangeAsync(displayedLive, displayedPending))" disabled="@_busy"><CaptureIcon Name="Close" />区間指定を破棄</button>
@@ -232,24 +231,7 @@
                 }
                 else
                 {
-                    <div class="capture-tool-group capture-pagination" role="group" aria-label="本文のページ">
-                        <button class="secondary-button capture-text-button" @onclick="() => AtScopeAsync(displayedScope, JumpToLatestAsync)" disabled="@(_busy || displayedScope is null)"><CaptureIcon Name="Follow" />最新へ</button>
-                        <button class="secondary-button capture-icon-button" title="古い200件" aria-label="古い200件" @onclick="() => AtScopeAsync(displayedScope, NextAsync)" disabled="@(_busy || !_hasMore)"><CaptureIcon Name="Previous" /></button>
-                        <button class="secondary-button capture-icon-button" title="新しい200件" aria-label="新しい200件" @onclick="() => AtScopeAsync(displayedScope, PreviousAsync)" disabled="@(_busy || _offset == 0)"><CaptureIcon Name="Next" /></button>
-                    </div>
-                    @if (!_rangeEditorOpen && (displayedDraft ?? displayedPending) is { } draftToOpen)
-                    {
-                        <button class="scenario-action" @onclick="() => AtScope(displayedScope, () => OpenRangeDraft(draftToOpen, displayedDraftTarget ?? displayedLive))" disabled="@_busy">区間草稿を開く</button>
-                    }
-                    <div class="capture-tool-group" role="group" aria-label="本文で区間指定">
-                        <button class="secondary-button capture-icon-button" title="本文から区間を選ぶ" aria-label="本文から区間を選ぶ" aria-pressed="@(_pickingRange ? "true" : "false")" @onclick="() => AtScopeAsync(displayedScope, ToggleTextRange)" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="Pick" /></button>
-                        @if (_pickingRange)
-                        {
-                            <button class="secondary-button capture-icon-button" title="区間名を入力" aria-label="区間名を入力" @onclick="() => AtScopeAsync(displayedScope, () => OpenTextRangeAsync(displayedProfile, displayedFirst, displayedLast))" disabled="@(_busy || !TextRangeValid || displayedDraft is not null || displayedPending is not null || (ViewingLiveRecord && liveSnapshot.RangeStart is not null))"><CaptureIcon Name="Save" /></button>
-                            <button class="secondary-button capture-icon-button" title="本文の区間指定を解除" aria-label="本文の区間指定を解除" @onclick="() => AtScopeAsync(displayedScope, ClearTextRangeAsync)" disabled="@_busy"><CaptureIcon Name="Close" /></button>
-                            <button class="secondary-button capture-icon-button" title="選択範囲を独立したフローチャートにする" aria-label="選択範囲を独立したフローチャートにする" @onclick="() => AtScope(displayedScope, () => OpenIndependentFlow())" disabled="@(_busy || !TextRangeValid)"><CaptureIcon Name="Flow" /></button>
-                        }
-                    </div>
+                    <button class="secondary-button capture-icon-button" title="最新へ" aria-label="最新へ" @onclick="() => AtScopeAsync(displayedScope, JumpToLatestAsync)" disabled="@(_busy || displayedScope is null)"><CaptureIcon Name="Follow" /></button>
                     @if (CanEdit)
                     {
                         <button type="button" class="secondary-button capture-icon-button" title="本文を選択" aria-label="本文を選択"
@@ -286,7 +268,6 @@
                         <button type="button" class="secondary-button capture-text-button" data-filtered="@(appliedFilters.Length > 0 ? "true" : null)" popovertarget="capture-search-menu"
                             aria-haspopup="dialog" disabled="@_busy"><CaptureIcon Name="Search" />検索・絞り込み</button>
                         <section id="capture-search-menu" class="capture-action-popover" popover="auto" role="dialog" aria-label="検索・絞り込み">
-                            <h3>検索・絞り込み</h3>
                             <form class="capture-search" @onsubmit="() => AtScopeAsync(displayedScope, SearchHistoryAsync)" @onsubmit:preventDefault>
                                 <label>名前（部分一致）<input role="searchbox" placeholder="例：美咲" value="@_speakerSearchInput" @oninput="e => AtScope(displayedScope, () => _speakerSearchInput = e.Value?.ToString() ?? string.Empty)" disabled="@(_busy || _recordId == 0)" /></label>
                                 <label>本文（部分一致）<input role="searchbox" placeholder="例：約束" value="@_textSearchInput" @oninput="e => AtScope(displayedScope, () => _textSearchInput = e.Value?.ToString() ?? string.Empty)" disabled="@(_busy || _recordId == 0)" /></label>
@@ -312,18 +293,11 @@
                     </div>
                 }
             </div>
-            @if (_pickingRange && !_flowOpen)
-            {
-                <div class="capture-range-summary" role="status" aria-label="@TextRangeSummary" title="@TextRangeSummary">
-                    <span><CaptureIcon Name="Start" />@(_rangeFirst is null ? "—" : CandidatePreview(_rangeFirst.Text))</span>
-                    <span><CaptureIcon Name="End" />@(_rangeLast is null ? "—" : CandidatePreview(_rangeLast.Text))</span>
-                </div>
-            }
             <div class="capture-flow-workspace" hidden="@(!_flowOpen)">
                 @if (_flowGraph is not null)
                 {
                     <div class="capture-flow-graph" hidden="@(_flowLoading || _flowReadError is not null)" inert="@(!_flowOpen || _flowLoading || _flowReadError is not null)">
-                        <ScenarioFlowView @key="displayedScope" Graph="_flowGraph" MatchingComplete="_flowMatchingComplete"
+                        <ScenarioFlowView @key="displayedScope" Graph="_flowGraph" MatchingComplete="_flowMatchingComplete" ReadText="_readFlowText"
                             LoadRangePage="(node, offset) => InFlowScopeAsync(displayedScope, record => ScenarioFlowRangeReader.ReadAsync(Store, ScreenshotStore, record, node, offset))"
                             ReadRangeImage="(key, imageId) => InFlowScopeAsync(displayedScope, record => ScreenshotStore.ReadEventScreenshotPngAsync(record, key, imageId))"
                             CommitDiagram="diagram => SaveFlowAsync(displayedScope, displayedProfile, diagram)"
@@ -342,6 +316,7 @@
             <div class="capture-text-workspace @(_detailItem is not null ? "capture-text-with-detail" : "")" hidden="@_flowOpen">
             <div class="capture-feed" @ref="_feed" tabindex="0" aria-label="抽出本文" data-capture-scope="@displayedScope?.ViewKey"
                 data-scenario-feed-revision="@($"{displayedScope?.ViewKey}:{_livePageRevision}")"
+                data-scenario-older="@(_hasMore && _itemsError is null ? "true" : null)"
                 data-capture-row-menu-blocked="@(_flowOpen || EditorOpen || _pickingRange || _busy ? "true" : "false")">
                 @if (_scopeError is not null)
                 {
@@ -359,10 +334,56 @@
                 }
                 else if (_items.Count == 0) { <p class="capture-empty">@EmptyMessage</p> }
                 <CaptureRangeFeed @key="displayedScope?.ViewKey" Items="_items" Ranges="_ranges" RangeName="RangeName"
-                    AvailableTags="AvailableRangeTags" SuggestedTags="_gameSpeakers" Disabled="_busy" CanEdit="@(!_pickingRange)"
-                    ReadRange="id => AtScopeAsync(displayedScope, () => ChangeRangeAsync(new() { Value = id.ToString() }))"
+                    DraftStart="@((displayedDraft ?? displayedPending)?.Start ?? (ViewingLiveRecord ? liveSnapshot.RangeStart : null) ?? displayedFirst?.StartPosition)"
+                    DraftEnd="@((displayedDraft ?? displayedPending)?.End ?? displayedFirst?.EndPosition)"
+                    AvailableTags="AvailableRangeTags" SuggestedTags="_gameSpeakers" Disabled="_busy"
+                    CanEdit="@(!_pickingRange && (displayedDraft ?? displayedPending) is null && (!ViewingLiveRecord || liveSnapshot.RangeStart is null))"
                     Save="edit => SaveFrameRangeAsync(displayedScope, displayedProfile, edit)"
                     Delete="range => DeleteFrameRangeAsync(displayedScope, displayedProfile, range)">
+                <DraftContent>
+                    @if (displayedDraft is not null && displayedDraftTarget is not null)
+                    {
+                        <section class="scenario-range-toolbar" aria-label="区間">
+                            <ScenarioRangeDraftEditor @key="displayedDraft" Name="@_rangeName" NameChanged="name => UpdateRangeDraft(displayedDraft, () => _rangeName = name)"
+                                ExistingNames="@(_ranges.Select(range => range.Name))" Tags="_rangeTags" TagsChanged="tags => UpdateRangeDraft(displayedDraft, () => _rangeTags = tags)"
+                                AvailableTags="AvailableRangeTags" SuggestedTags="_gameSpeakers" Disabled="_busy" AutoFocus="true" Finish="@(_finishTarget is not null)"
+                                Save="() => AtScopeAsync(displayedScope, () => SaveRangeAsync(displayedDraft.Live ? displayedLive : displayedDraftTarget, displayedDraft))"
+                                Discard="() => AtScopeAsync(displayedScope, () => CancelRangeDraftAsync(displayedDraft.Live ? displayedLive : displayedDraftTarget, displayedDraft))">
+                                <Actions>
+                                    @if (!displayedDraft.Live && TextRangeValid)
+                                    {
+                                        <button class="scenario-action" title="選択範囲を独立したフローチャートにする" aria-label="選択範囲を独立したフローチャートにする" @onclick="() => AtScope(displayedScope, OpenIndependentFlow)" disabled="@_busy"><CaptureIcon Name="Flow" /></button>
+                                    }
+                                </Actions>
+                            </ScenarioRangeDraftEditor>
+                        </section>
+                    }
+                    else if (_pickingRange && displayedFirst is { } first && (!ViewingLiveRecord || liveSnapshot.RangeStart is null && displayedPending is null))
+                    {
+                        <div class="scenario-range-toolbar scenario-range-frame-edit">
+                            <div class="scenario-range-frame-actions">
+                                <span title="@first.Text">開始：@CandidatePreview(first.Text)</span>
+                                <button class="scenario-action" @onclick="() => AtScope(displayedScope, ClearTextRange)" disabled="@_busy">取消</button>
+                            </div>
+                        </div>
+                    }
+                    else if (ViewingLiveRecord && (liveSnapshot.RangeStart is not null || displayedPending is not null))
+                    {
+                        <div class="scenario-range-toolbar scenario-range-frame-edit">
+                            <div class="scenario-range-frame-actions">
+                                @if (displayedPending is { } pending)
+                                {
+                                    <button class="scenario-action scenario-action--primary" @onclick="() => AtScope(displayedScope, () => OpenRangeDraft(pending, displayedLive))" disabled="@_busy">名前を付ける</button>
+                                }
+                                else
+                                {
+                                    <button class="scenario-action scenario-action--primary" @onclick="() => AtScopeAsync(displayedScope, () => EndLiveRangeAsync(displayedLive))" disabled="@(_busy || !liveSnapshot.RangeCanEnd)">末尾を固定</button>
+                                }
+                                <button class="scenario-action" @onclick="() => AtScopeAsync(displayedScope, () => CancelLiveRangeAsync(displayedLive, displayedPending))" disabled="@_busy">取消</button>
+                            </div>
+                        </div>
+                    }
+                </DraftContent>
                 <RowContent Context="row">
                     @{ var item = row.Source;
                     var detailsSelected = _detailItem?.Id == item.Id;
@@ -370,25 +391,6 @@
                     var showCheckbox = row.FirstSlice && CanEdit && (_selectingText || selected);
                     }
                     <article class="capture-item @(IsRangeEdge(row.Text) || detailsSelected || selected ? "capture-range-edge" : "") @(showCheckbox ? "capture-item-selectable" : null)">
-                        @if (_pickingRange)
-                        {
-                            <div class="capture-row-reading">
-                                <CaptureRowSpeaker Item="item" />
-                                <p>@row.Text.Text</p>
-                                @if (row.FirstSlice) { <CaptureImageCount Count="@ScreenshotCount(item)" Failed="@(_screenshotCountsError is not null)" /> }
-                            </div>
-                            <div class="capture-row-edge">
-                                <button class="secondary-button capture-icon-button" title="ここから" aria-label="ここから" aria-pressed="@(row.Text.StartPosition == _rangeFirst?.StartPosition ? "true" : "false")" @onclick="() => AtScope(displayedScope, () => PickRangeStart(row.Text))" disabled="@_busy"><CaptureIcon Name="Start" /></button>
-                                <button class="secondary-button capture-icon-button" title="ここまで" aria-label="ここまで" aria-pressed="@(row.Text.EndPosition == _rangeLast?.EndPosition ? "true" : "false")" @onclick="() => AtScope(displayedScope, () => PickRangeEnd(row.Text))" disabled="@_busy"><CaptureIcon Name="End" /></button>
-                                @if (ViewingLiveRecord && (_snapshot.Recording || _snapshot.Paused))
-                                {
-                                    <button class="secondary-button capture-icon-button" title="この本文から区間を開始" aria-label="この本文から区間を開始"
-                                        @onclick="() => AtScopeAsync(displayedScope, () => StartLiveRangeFromRowAsync(displayedLive, row.Text))" disabled="@_busy"><CaptureIcon Name="Live" /></button>
-                                }
-                            </div>
-                        }
-                        else
-                        {
                             @if (showCheckbox)
                             {
                                 <label class="capture-row-check">
@@ -397,19 +399,29 @@
                                 </label>
                             }
                             <button id="@RowDetailId(row.Text)" type="button" class="capture-row-reading capture-row-select scenario-focus"
-                                data-capture-row="@item.Id" aria-haspopup="menu"
+                                data-capture-row="@item.Id" data-capture-row-offset="@row.Text.Start" data-capture-row-range="@RowRangeAction(row.Text)" aria-haspopup="menu"
                                 aria-pressed="@(detailsSelected ? "true" : "false")" @onclick="() => AtScopeAsync(displayedScope, () => OpenRowDetailAsync(row.Text))" disabled="@_busy">
                                 <CaptureRowSpeaker Item="item" />
                                 <span>@row.Text.Text</span>
                                 @if (row.FirstSlice) { <CaptureImageCount Count="@ScreenshotCount(item)" Failed="@(_screenshotCountsError is not null)" /> }
                             </button>
+                        @if (_pickingRange && !row.InRange && displayedFirst is { } rangeFirst && rangeFirst.StartPosition.CompareTo(row.Text.EndPosition) < 0
+                             && (!ViewingLiveRecord || liveSnapshot.RangeStart is null && displayedPending is null))
+                        {
+                            <button class="scenario-action capture-range-command" title="ここまで" aria-label="@($"ここまで：{row.Text.Text}")" @onclick="() => AtScopeAsync(displayedScope, () => PickRangeEndAsync(displayedProfile, rangeFirst, row.Text))" disabled="@_busy"><CaptureIcon Name="End" /></button>
+                        }
+                        else if (!row.EditingRange && !row.InRange && !_pickingRange && displayedDraft is null && displayedPending is null && (!ViewingLiveRecord || liveSnapshot.RangeStart is null))
+                        {
+                            <button class="scenario-action capture-range-command" title="ここから" aria-label="@($"ここから：{row.Text.Text}")" @onclick="() => AtScope(displayedScope, () => _rangeFirst = row.Text)" disabled="@_busy"><CaptureIcon Name="Start" /></button>
                         }
                     </article>
                 </RowContent>
                 </CaptureRangeFeed>
             </div>
             <div class="capture-row-menu" @ref="_rowMenu" popover="manual" role="menu" aria-label="本文行の操作">
-                <button type="button" class="scenario-action capture-danger" role="menuitem" data-capture-row-delete>削除</button>
+                <button type="button" class="scenario-action" role="menuitem" data-capture-row-action="start" hidden>ここから区間を開始</button>
+                <button type="button" class="scenario-action" role="menuitem" data-capture-row-action="assign" hidden>区間割り当て</button>
+                <button type="button" class="scenario-action capture-danger" role="menuitem" data-capture-row-action="delete">削除</button>
             </div>
             @if (_detailItem is { } detail && _detailKey is { } key)
             {
@@ -439,7 +451,7 @@
                                         <option value="@label.Id">@ClassificationChoiceName(label)</option>
                                     }
                                 </select></label>
-                                <CaptureSpeakerField @key="editedItem" @ref="_correctionSpeaker" Value="@_editSpeaker" Speakers="_gameSpeakers"
+                                <CaptureNameField @key="editedItem" @ref="_correctionSpeaker" Label="話者" Value="@_editSpeaker" Names="_gameSpeakers"
                                     ValueChanged="value => EditDetailSpeaker(key, editedItem, value)" Disabled="@(_busy || IsNarration(_editLabel))" />
                                 <div class="capture-detail-actions">
                                     <button type="button" class="scenario-action" @onclick="DiscardCorrection" disabled="@_busy">取消</button>
@@ -509,22 +521,6 @@
             {
                 <p class="capture-history-counts">本文 @_historyCounts.Items 件 · 原文 @_historyCounts.Events 件 · 区間 @_historyCounts.Ranges 件</p>
                 <section class="capture-history-section">
-                    <h3>区間</h3>
-                    @if (_ranges.Count == 0) { <p class="capture-muted">保存した区間はありません。</p> }
-                    else
-                    {
-                        <select aria-label="管理する区間" @bind="_managedRangeId" @bind:after="LoadManagedRangeName" disabled="@_busy">
-                            @foreach (var range in _ranges) { <option value="@range.Id">@RangeName(range)</option> }
-                        </select>
-                        <CaptureRangeFields @bind-Name="_managedRangeName" @bind-Tags="_managedRangeTags"
-                            AvailableTags="AvailableRangeTags" SuggestedTags="_gameSpeakers" Disabled="_busy" />
-                        <div class="capture-history-actions">
-                            <button class="secondary-button capture-text-button" @onclick="() => AtScopeAsync(displayedScope, () => SaveManagedRangeAsync(displayedProfile))" disabled="@_busy"><CaptureIcon Name="Check" />名前とタグを保存</button>
-                            <button class="secondary-button capture-text-button" @onclick="() => AtScope(displayedScope, () => SetHistoryDialog(HistoryDialog.DeleteRange))" disabled="@_busy"><CaptureIcon Name="Trash" />区間を削除</button>
-                        </div>
-                    }
-                </section>
-                <section class="capture-history-section">
                     <h3>選択した記録範囲の全履歴</h3>
                     <p class="capture-muted">本文・名前の原文・区間を消去します。ゲーム登録・抽出設定・手動場面・接続・作品タグは残ります。</p>
                     <button class="secondary-button capture-text-button capture-danger" @onclick="() => AtScopeAsync(displayedScope, PrepareClearHistoryAsync)" disabled="@(_busy || (_historyCounts.Events == 0 && _historyCounts.Ranges == 0))"><CaptureIcon Name="Trash" />全履歴を消去…</button>
@@ -567,12 +563,7 @@
                 <p class="capture-warning">手動場面・接続・作品タグは残ります。消去した区間との関連は外れます。</p>
                 <p>ゲーム登録・セーブデータ・抽出設定・他の記録範囲は変更しません。</p>
             }
-            else if (_historyDialog == HistoryDialog.DeleteRange)
-            {
-                <p>区間「@ManagedRangeDisplayName」を削除します。</p>
-                <p>区間と場面・タグとの関連だけを削除します。本文・画像・手動場面・接続・作品タグは残ります。区間の削除は元に戻せません。</p>
-            }
-            @if (_historyDialog is HistoryDialog.DeleteRow or HistoryDialog.DeleteSelected or HistoryDialog.Clear && HistoryCaptureActive)
+            @if ((_historyDialog is HistoryDialog.DeleteSelected or HistoryDialog.Clear) && HistoryCaptureActive)
             {
                 <div class="capture-history-section" role="status">
                     <p>このゲームは取得中です。削除するには取得を停止してください。ゲーム自体は終了しません。</p>
@@ -587,7 +578,7 @@
             <button class="secondary-button" @onclick="CloseEditors" disabled="@_busy">@(_historyDialog == HistoryDialog.Manage ? "閉じる" : "キャンセル")</button>
             @if (_historyDialog != HistoryDialog.Manage)
             {
-                <button class="secondary-button capture-text-button capture-danger" @onclick="() => AtScopeAsync(displayedScope, () => ConfirmDisplayedHistoryDeletionAsync(displayedRowDeletion, displayedImageDeletion, displayedProfile))" disabled="@(_busy || (_historyDialog is not (HistoryDialog.DeleteRange or HistoryDialog.DeleteImage) && HistoryCaptureActive))"><CaptureIcon Name="Trash" />@(_historyDialog == HistoryDialog.Clear ? "全履歴を消去" : "削除する")</button>
+                <button class="secondary-button capture-text-button capture-danger" @onclick="() => AtScopeAsync(displayedScope, () => ConfirmDisplayedHistoryDeletionAsync(displayedRowDeletion, displayedImageDeletion, displayedProfile))" disabled="@(_busy || ((_historyDialog is HistoryDialog.DeleteSelected or HistoryDialog.Clear) && HistoryCaptureActive))"><CaptureIcon Name="Trash" />@(_historyDialog == HistoryDialog.Clear ? "全履歴を消去" : "削除する")</button>
             }
         </footer>
     </section></div>
@@ -613,23 +604,10 @@
     </section></div>
 }
 
-@if (_rangeEditorOpen && displayedDraft is not null && displayedDraftTarget is not null)
-{
-    <div class="modal-backdrop"><section id="capture-editor" class="capture-dialog" role="dialog" aria-modal="true" aria-labelledby="capture-range-title">
-        <header class="capture-dialog-header"><h2 id="capture-range-title">@(_finishTarget is null ? "区間" : "保存して記録を終了")</h2>@DialogFailure("区間の操作失敗")</header>
-        <ScenarioRangeDraftEditor @key="displayedDraft" Name="@_rangeName" NameChanged="name => UpdateRangeDraft(displayedDraft, () => _rangeName = name)"
-            Tags="_rangeTags" TagsChanged="tags => UpdateRangeDraft(displayedDraft, () => _rangeTags = tags)"
-            AvailableTags="AvailableRangeTags" SuggestedTags="_gameSpeakers" Disabled="_busy"
-            Save="() => AtScopeAsync(displayedScope, () => SaveRangeAsync(displayedDraft.Live ? displayedLive : displayedDraftTarget, displayedDraft))"
-            Discard="() => AtScopeAsync(displayedScope, () => CancelRangeDraftAsync(displayedDraft.Live ? displayedLive : displayedDraftTarget, displayedDraft))"
-            Close="HideRangeDraft" />
-    </section></div>
-}
-
 @if (_settingsOpen)
 {
     <div class="modal-backdrop"><section id="capture-editor" class="capture-dialog capture-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="capture-settings-title">
-        <header class="capture-dialog-header"><h2 id="capture-settings-title">抽出設定</h2>@DialogFailure("抽出の操作失敗")<button class="secondary-button capture-icon-button" title="閉じる" aria-label="閉じる" @onclick="CloseEditors" disabled="@_busy"><CaptureIcon Name="Close" /></button></header>
+        <header class="capture-dialog-header"><h2 id="capture-settings-title">@(_settingsForConnection ? "記録の準備" : "抽出設定")</h2>@DialogFailure("抽出の操作失敗")<button class="secondary-button capture-icon-button" title="閉じる" aria-label="閉じる" @onclick="CloseEditors" disabled="@_busy"><CaptureIcon Name="Close" /></button></header>
         <div class="capture-settings capture-dialog-body">
             @if (_settingsForConnection)
             {
@@ -641,7 +619,7 @@
             }
             @if (_settingsForConnection && _settingsTab == 0)
             {
-                    <section class="capture-process-panel"><h3>ゲーム本体</h3>
+                    <section class="capture-process-panel" aria-label="ゲーム本体">
                         <div class="capture-window-picker">
                             <button class="secondary-button capture-text-button" title="3秒後に前面のゲーム画面を選択" @onclick="PickWindowAsync" disabled="@(_busy || _snapshot.Connecting || _windowCountdown > 0)"><CaptureIcon Name="Pick" />画面から選択</button>
                             <span class="capture-setting-status" role="status">@(_windowCountdown > 0 ? $"ゲームを前面に — {_windowCountdown}" : SelectedProcess?.WindowTitle)</span>
@@ -651,17 +629,21 @@
                             <select aria-label="探し方" value="@(_windowsOnly ? "window" : "all")" @onchange="ChangeProcessMode"><option value="window">ウィンドウ</option><option value="all">全プロセス</option></select>
                             <button class="secondary-button capture-icon-button" title="一覧を更新" aria-label="一覧を更新" @onclick="FindProcesses" disabled="@_busy"><CaptureIcon Name="Refresh" /></button>
                         </div>
-                        <input type="search" placeholder="タイトル・プロセス名・PID・パス" aria-label="プロセスを検索" @bind="_processSearch" @bind:event="oninput" />
+                        <input type="search" placeholder="ゲームを検索" aria-label="プロセスを検索" @bind="_processSearch" @bind:event="oninput" />
                         <div class="capture-process-list" aria-label="ゲーム本体プロセス" role="group">
                             @foreach (var process in VisibleProcesses)
                             {
                                 <button class="capture-process secondary-button" aria-pressed="@(process.Id == _processId ? "true" : "false")" @onclick="() => SelectProcess(process.Id, displayedSetup)" disabled="@(_busy || _snapshot.Connecting || displayedSetup != _settingsTarget)">
                                     <strong>@(string.IsNullOrEmpty(process.WindowTitle) ? process.Name : process.WindowTitle)</strong>
-                                    <span>@process.Name · PID @process.Id</span><small>@process.Path</small>
+                                    @if (!string.IsNullOrEmpty(process.WindowTitle)) { <span>@process.Name</span> }
                                 </button>
                             }
                             @if (!VisibleProcesses.Any()) { <p class="capture-empty">@(_windowsOnly ? "該当するウィンドウなし" : "該当するプロセスなし")</p> }
                         </div>
+                        @if (SelectedProcess is { } selectedProcess)
+                        {
+                            <details><summary>選択したプロセスの詳細</summary><small>PID @selectedProcess.Id · @selectedProcess.Path</small></details>
+                        }
                         <div class="capture-process-action">
                             <span class="capture-setting-status">@(_snapshot.Connected && !_snapshot.Preview ? "切替は現在の記録を終了" : "")</span>
                             <button class="launch-button capture-text-button" @onclick="() => ConnectAsync(displayedSetup, displayedProcessId)" disabled="@(_busy || _snapshot.Connecting || _windowCountdown > 0 || SelectedProcess is null || _snapshot.Profile is null || displayedSetup != _settingsTarget)"><CaptureIcon Name="Link" />テスト接続</button>
@@ -679,8 +661,8 @@
                         @foreach (var candidate in VisibleCandidates)
                         {
                             <button @key="candidate.Source.Key" class="secondary-button capture-candidate @(_updatedSources.Contains(candidate.Source.Key) && _pausedCandidates is null ? "capture-updated" : "")" aria-pressed="@(candidate.Source.Key == _candidateKey ? "true" : "false")" @onclick="() => _candidateKey = candidate.Source.Key">
-                                <span class="capture-candidate-heading"><span>@CandidateUseName(candidate)</span><small>@candidate.Source.HookName</small></span>
                                 <span class="capture-sample-summary">@string.Join("\n", candidate.Samples.TakeLast(3).Select(x => x.Text))</span>
+                                <small>@CandidateUseName(candidate)</small>
                             </button>
                         }
                         @if (!VisibleCandidates.Any()) { <p class="capture-empty">@(!_snapshot.Connected ? "先にテスト接続" : _snapshot.Candidates.Length == 0 ? "ゲームの文章を進めてください" : "一致する文章なし")</p> }
@@ -702,7 +684,10 @@
                             }
                             else { <p class="capture-empty">取得元を選択</p> }
                         </div>
-                        <details class="capture-source-details"><summary>取得元の詳細</summary><small class="capture-diagnostics">@(CurrentCandidate is { } detail ? $"{detail.Source.HookCode} / {detail.Source.Context:x} / {detail.Source.Context2:x}" : "—")</small></details>
+                        @if (CurrentCandidate is { } detail)
+                        {
+                            <details class="capture-source-details"><summary>取得元の詳細</summary><small class="capture-diagnostics">@detail.Source.HookName · @detail.Source.HookCode · @detail.Source.Context.ToString("x") · @detail.Source.Context2.ToString("x")</small></details>
+                        }
                     </section>
                 </div>
             }
@@ -838,20 +823,18 @@
     private CaptureProfile? _profile;
     private long _profileId, _rangeId, _bulkLabel;
     private bool _unregisteredOnly;
-    private int _processId, _offset;
-    private bool _latestPage = true, _busy, _loading = true, _split = true, _outside, _speakerBeforeDialogue;
+    private int _processId;
+    private bool _busy, _loading = true, _split = true, _outside, _speakerBeforeDialogue;
     private string _filter = "all", _processSearch = "";
     private string _textSearchInput = "", _textSearch = "", _speakerSearchInput = "", _speakerSearch = "";
     private bool HasHistorySearch => _textSearch.Length > 0 || _speakerSearch.Length > 0;
     private bool HistorySearchPending => _textSearchInput.Trim() != _textSearch || _speakerSearchInput.Trim() != _speakerSearch;
     private bool _hasMore, _focusHistoryContent;
-    private enum HistoryDialog { None, Manage, DeleteRow, DeleteSelected, Clear, DeleteRange, DeleteImage }
+    private enum HistoryDialog { None, Manage, DeleteRow, DeleteSelected, Clear, DeleteImage }
     private HistoryDialog _historyDialog;
     private CaptureHistoryCounts _historyCounts = new(0, 0, 0);
     private IReadOnlyList<CaptureDeletionTarget> _deletionTargets = [];
-    private long _managedRangeId;
-    private string _managedRangeName = "";
-    private string[] _managedRangeTags = [], _rangeTags = [], _exportIncludeTags = [], _exportExcludeTags = [];
+    private string[] _rangeTags = [], _exportIncludeTags = [], _exportExcludeTags = [];
     private enum ExportFormat { Text, Structure, Full }
     private ExportDraft? _exportDraft;
     private bool _exportOpen => _exportDraft is not null;
@@ -862,8 +845,7 @@
     private ElementReference _exportSaveButton;
     private string[] AvailableRangeTags => _gameTags.Select(x => x.Name).Concat(_ranges.SelectMany(x => x.Tags)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     private bool HistoryCaptureActive => _recordId != 0 && CaptureService.Snapshot is { Active: true, RecordId: { } active } && active == _recordId;
-    private string ManagedRangeDisplayName => _ranges.FirstOrDefault(x => x.Id == _managedRangeId) is { } range ? RangeName(range) : "";
-    private string HistoryDialogTitle => _historyDialog switch { HistoryDialog.Manage => "履歴管理", HistoryDialog.DeleteRow => "本文行を削除", HistoryDialog.DeleteSelected => "原文を削除", HistoryDialog.Clear => "全履歴を消去", HistoryDialog.DeleteImage => "添付画像を削除", _ => "区間を削除" };
+    private string HistoryDialogTitle => _historyDialog switch { HistoryDialog.Manage => "履歴管理", HistoryDialog.DeleteRow => "本文行を削除", HistoryDialog.DeleteSelected => "原文を削除", HistoryDialog.Clear => "全履歴を消去", HistoryDialog.DeleteImage => "添付画像を削除", _ => "" };
     private string? _launchMessage, _message, _error, _errorLabel;
     private string? _initialError, _pollError;
     private string CaptureStatusLabel => ShortCaptureStatus(_snapshot.Status);
@@ -913,7 +895,7 @@
     private string _editSpeaker = "";
     private readonly List<int> _boundaries = [];
     private List<PartDraft> _parts = [];
-    private bool _pickingRange;
+    private bool _pickingRange => _rangeFirst is not null && _rangeSelection is null;
     private CaptureTextItem? _rangeFirst, _rangeLast;
     private PlayRecordingRangeSelection? _rangeSelection, _pendingLiveRange;
     private PlayRecordingTarget? _rangeDraftTarget;
@@ -921,18 +903,15 @@
     private PlayRecordingTarget? _screenshotSettingsTarget;
     private long _rangeListsVersion = -1;
     private string _rangeName = "";
-    private bool EditorOpen => _savedScenes is not null || _independentFlowConfirm || _exportOpen || _screenshotSettingsOpen || _settingsOpen || _bulkOpen || _partition is not null || _rangeEditorOpen || _finishOpen || _historyDialog != HistoryDialog.None;
-    private CapturePosition? _pageCeiling;
-    private bool CanEdit => _rangeId == 0 && !_pickingRange;
+    private bool EditorOpen => _savedScenes is not null || _independentFlowConfirm || _exportOpen || _screenshotSettingsOpen || _settingsOpen || _bulkOpen || _partition is not null || _finishOpen || _historyDialog != HistoryDialog.None;
+    private bool CanEdit => _rangeId == 0;
     private bool TextRangeValid => _rangeFirst is not null && _rangeLast is not null && _rangeFirst.StartPosition.CompareTo(_rangeLast.EndPosition) < 0;
-    private string TextRangeSummary => !_pickingRange ? ""
-        : $"開始：{(_rangeFirst is null ? "未指定" : CandidatePreview(_rangeFirst.Text))} ／ 終了：{(_rangeLast is null ? "未指定" : CandidatePreview(_rangeLast.Text))}";
     private bool IsRangeEdge(CaptureTextItem item) => _pickingRange && (item.StartPosition == _rangeFirst?.StartPosition || item.EndPosition == _rangeLast?.EndPosition);
     private string RangeName(CaptureRange range)
     {
         var same = _ranges.Where(x => x.Name == range.Name).ToList();
         return same.Count == 1 ? range.Name
-            : $"{range.Name}（同名 {same.IndexOf(range) + 1}/{same.Count} · 記録 {range.Start.SessionId} / 本文 {range.Start.Sequence}）";
+            : $"{range.Name}（同名 {same.IndexOf(range) + 1}/{same.Count}）";
     }
     private IEnumerable<CaptureCandidate> DisplayCandidates => (_pausedCandidates ?? _snapshot.Candidates).Select(candidate =>
         _snapshot.Candidates.FirstOrDefault(x => x.Source.Key == candidate.Source.Key) is { } live
@@ -987,10 +966,12 @@
             if (_observedFeed.Id is not null)
             {
                 await _module.InvokeVoidAsync("unobserveFeedCommands", _observedFeed);
+                await _liveFeedModule.InvokeVoidAsync("unobserveOlderText", _observedFeed);
             }
             _observedFeed = _feed;
             await _module.InvokeVoidAsync("observeFeedCommands", _feed, _self, _rowMenu);
-            _scrollToEnd ??= _latestPage;
+            await _liveFeedModule.InvokeVoidAsync("observeOlderText", _feed, _self);
+            _scrollToEnd ??= true;
         }
         if (!_flowOpen)
         {
@@ -1003,6 +984,11 @@
             {
                 _scrollToEnd = null;
                 await _liveFeedModule.InvokeVoidAsync("scroll", _feed, end);
+            }
+            else if (_restoreReadingAnchor is { } anchor)
+            {
+                _restoreReadingAnchor = null;
+                await _liveFeedModule.InvokeVoidAsync("restoreRangeReadingAnchor", _feed, anchor);
             }
         }
         await ApplyLiveFeedRenderAsync(pendingLiveRender);
@@ -1081,7 +1067,7 @@
     private async Task SynchronizeViewAsync()
     {
         var play = CaptureService.CurrentPlayTarget;
-        if (_followPlaySelection && _latestPage && TracksCurrentScope && !EditorOpen && _rangeSelection is null && _edit is null &&
+        if (_followPlaySelection && TracksCurrentScope && !EditorOpen && _rangeSelection is null && _edit is null &&
             play.Profile is { } active && active.Id != _profileId)
         {
             _profileId = active.Id;
@@ -1164,26 +1150,25 @@
     {
         var expected = _displayedScope;
         var livePageRevision = _livePageRevision;
-        var ceiling = _latestPage && _offset == 0 ? null : _pageCeiling;
+        var from = scrollToEnd is null ? _items.FirstOrDefault()?.StartPosition : null;
         var body = CaptureService.LiveFeedVersion;
         var speakers = CaptureService.LiveFeedSpeakerVersion;
         IReadOnlyList<CaptureTextItem> items;
         try
         {
-            items = expected is null ? [] : await QueryItemsAsync(201, _offset, ceiling);
+            items = expected is null ? [] : await QueryItemsAsync(from is null ? TextBatchSize + 1 : 0, from: from);
             if (!await CanPublishAsync(expected) || livePageRevision != _livePageRevision) return;
         }
         catch (Exception ex)
         {
             if (!IsDisplayed(expected) || livePageRevision != _livePageRevision) return;
             _itemsError = ex.Message;
-            _items = [];
-            _hasMore = false;
             _screenshotCountsError = null;
             return;
         }
-        var hasMore = items.Count > 200;
-        PublishItemPage(hasMore, hasMore ? items.Skip(1).ToArray() : items);
+        if (from is null) _hasMore = items.Count > TextBatchSize;
+        _items = from is null && _hasMore ? items.Skip(1).ToArray() : items;
+        _itemsError = null;
         if (scrollToEnd is not null)
         {
             // 後から明示的に実行した読込が、それまでの末尾スクロールの対象だった更新を置き換える。
@@ -1199,15 +1184,6 @@
         await LoadScreenshotCountsAsync();
     }
 
-    /// <summary>Publishes a complete page without moving the browser scroll position.</summary>
-    private void PublishItemPage(bool hasMore, IReadOnlyList<CaptureTextItem> visible)
-    {
-        _itemsError = null;
-        _hasMore = hasMore;
-        _items = visible;
-        if (_items.LastOrDefault() is { } last && (_offset == 0 && (_latestPage || _pageCeiling is null)))
-            _pageCeiling = last.EndPosition;
-    }
     private int? ScreenshotCount(CaptureTextItem item) => _screenshotCounts is null ? null
         : _screenshotCounts.GetValueOrDefault(new(item.SessionId, item.Sequence));
 
@@ -1245,14 +1221,14 @@
         _screenshotCountsError = counts.Error;
         if (counts.Error is null) _imageCountsRevision = counts.Revision;
     }
-    private Task<IReadOnlyList<CaptureTextItem>> QueryItemsAsync(int limit, int offset, CapturePosition? before)
+    private Task<IReadOnlyList<CaptureTextItem>> QueryItemsAsync(int limit, CapturePosition? before = null, CapturePosition? from = null)
     {
         // SQLite reads and substring matching must not block the UI while browsing large histories.
         var recordId = _recordId; var rangeId = _rangeId; var kind = FilterKind; var unclassified = _filter == "none";
         var text = _textSearch; var speaker = _speakerSearch; var unregistered = _unregisteredOnly;
-        return Task.Run(() => Store.GetGameCaptureItemsAsync(recordId, limit, offset,
+        return Task.Run(() => Store.GetGameCaptureItemsAsync(recordId, limit,
             unclassifiedOnly: unclassified, latest: true, rangeId: rangeId == 0 ? null : rangeId, kind: kind,
-            textSearch: text, speakerSearch: speaker, before: before, unregisteredOnly: unregistered));
+            textSearch: text, speakerSearch: speaker, before: before, unregisteredOnly: unregistered, from: from));
     }
     private Task SearchHistoryAsync() => RunAsync(async () =>
     {
@@ -1263,23 +1239,9 @@
     private Task OpenHistoryManagementAsync() => RunAsync(async () =>
     {
         _historyCounts = await Store.GetCaptureHistoryCountsAsync(_recordId);
-        _ranges = await Store.GetCaptureRangesAsync(_recordId);
-        _managedRangeId = _ranges.Any(x => x.Id == _rangeId) ? _rangeId : _ranges.FirstOrDefault()?.Id ?? 0;
-        LoadManagedRangeName(); _historyDialog = HistoryDialog.Manage; _focusEditor = true;
+        _historyDialog = HistoryDialog.Manage; _focusEditor = true;
     });
-    private void LoadManagedRangeName()
-    {
-        var range = _ranges.FirstOrDefault(x => x.Id == _managedRangeId);
-        _managedRangeName = range?.Name ?? "";
-        _managedRangeTags = range?.Tags.ToArray() ?? [];
-    }
     private void SetHistoryDialog(HistoryDialog dialog) { _historyDialog = dialog; _focusHistoryContent = true; }
-    private Task SaveManagedRangeAsync(PlayRecordingTarget target) => RunAsync(async () =>
-    {
-        await WriteHistoryAsync(target, recordId => Store.UpdateCaptureRangeAsync(recordId, _managedRangeId, _managedRangeName, _managedRangeTags),
-            updatesRanges: true);
-        _ranges = await Store.GetCaptureRangesAsync(_recordId); LoadManagedRangeName();
-    }, "区間の名前とタグを保存しました。");
     private Task PrepareClearHistoryAsync() => RunAsync(async () =>
     {
         _historyCounts = await Store.GetCaptureHistoryCountsAsync(_recordId); SetHistoryDialog(HistoryDialog.Clear);
@@ -1310,10 +1272,10 @@
     }, "取得を停止しました。ゲームは実行中のままです。");
     private Task ConfirmHistoryDeletionAsync(PlayRecordingTarget target) => RunAsync(async () =>
     {
-        if (_historyDialog is not (HistoryDialog.DeleteSelected or HistoryDialog.Clear or HistoryDialog.DeleteRange)) return;
+        if (_historyDialog is not (HistoryDialog.DeleteSelected or HistoryDialog.Clear)) return;
         await WriteHistoryAsync(target, async recordId =>
         {
-            if (_historyDialog != HistoryDialog.DeleteRange && HistoryCaptureActive)
+            if (HistoryCaptureActive)
                 throw new InvalidOperationException("取得を停止してから削除してください。");
             switch (_historyDialog)
             {
@@ -1323,13 +1285,9 @@
                 case HistoryDialog.Clear:
                     _screenshotCleanup = (await Store.ClearCaptureHistoryAsync(recordId)).ScreenshotCleanup; _rangeId = 0;
                     _message = "全履歴を消去しました。ゲーム登録・抽出設定・手動場面・接続・作品タグは保持しています。"; break;
-                case HistoryDialog.DeleteRange:
-                    await Store.DeleteCaptureRangeAsync(recordId, _managedRangeId);
-                    if (_rangeId == _managedRangeId) _rangeId = 0;
-                    _message = "区間を削除しました。本文は保持しています。"; break;
             }
-        }, updatesRanges: _historyDialog is HistoryDialog.Clear or HistoryDialog.DeleteRange);
-        _offset = 0; _selected.Clear(); ClearTextRange(); CloseEditors();
+        }, updatesRanges: _historyDialog == HistoryDialog.Clear);
+        _selected.Clear(); ClearTextRange(); CloseEditors();
         _ranges = await Store.GetCaptureRangesAsync(_recordId);
         await LoadItemsAsync(scrollToEnd: false);
     });
@@ -1364,18 +1322,9 @@
     });
     private async Task ReloadFilteredItemsAsync()
     {
-        _offset = 0; _pageCeiling = null;
         _selected.Clear();
         await LoadItemsAsync(scrollToEnd: true);
     }
-    private Task PreviousAsync() => RunAsync(async () =>
-    {
-        _latestPage = false;
-        _offset = Math.Max(0, _offset - 200); _selected.Clear();
-        await LoadItemsAsync(scrollToEnd: false);
-        _focusFeed = _itemsError is null;
-    });
-    private Task NextAsync() => RunAsync(async () => { _latestPage = false; _offset += 200; _selected.Clear(); await LoadItemsAsync(scrollToEnd: false); });
     private Task RefreshAsync() => RunAsync(() => _flowOpen ? LoadFlowAsync() : LoadItemsAsync());
     private Task RetryItemsAsync() => RunAsync(async () =>
     {
@@ -1440,8 +1389,6 @@
     /// <summary>入力済みの検索語や本文への操作を維持し、未絞り込みの最新ページを表示する。</summary>
     private void ResetLiveTextQuery()
     {
-        _offset = 0; _pageCeiling = null;
-        _latestPage = true;
         _textSearch = _speakerSearch = "";
         _rangeId = 0;
         _unregisteredOnly = false;
@@ -1456,7 +1403,7 @@
                 throw new CaptureRangeConflictException("正式記録中の作品・記録先にある本文を選んでください。");
             if (_rangeSelection is not null)
                 throw new CaptureRangeConflictException("区間草稿を保存または取り消してください。");
-            await RecordingOperations.StartDesktopRangeAsync(expected, await FindOccurrenceItemAsync(_recordId, item.StartPosition));
+            await RecordingOperations.StartDesktopRangeAsync(expected, item);
             _snapshot = CaptureService.Snapshot;
             ClearTextRange();
         }, failureLabel: "本文からの区間開始失敗");
@@ -1475,43 +1422,26 @@
         _pendingLiveRange = null;
         _snapshot = CaptureService.Snapshot;
     }, "区間指定を破棄しました。", failureLabel: "区間破棄失敗");
-    private Task ToggleTextRange() => RunAsync(() =>
-    {
-        _pickingRange = !_pickingRange; _selected.Clear();
-        if (!_pickingRange) _rangeFirst = _rangeLast = null;
-        return Task.CompletedTask;
-    });
-    private void ClearTextRange() { _rangeFirst = _rangeLast = null; _pickingRange = false; }
-    private Task ClearTextRangeAsync() => RunAsync(() => { ClearTextRange(); return Task.CompletedTask; });
-    private void PickRangeStart(CaptureTextItem item) { _rangeFirst = item; ValidateTextRange(); }
-    private void PickRangeEnd(CaptureTextItem item)
-    {
-        _rangeLast = item;
-        ValidateTextRange();
-    }
-    private void ValidateTextRange()
-    {
-        _errorLabel = null;
-        _error = _rangeFirst is not null && _rangeLast is not null && !TextRangeValid
-            ? "開始より後の終了位置を選んでください。" : null;
-    }
+    private void ClearTextRange() => _rangeFirst = _rangeLast = null;
     private void OpenRangeDraft(PlayRecordingRangeSelection selection, PlayRecordingTarget expected)
     {
         if (_rangeSelection is not null && !ReferenceEquals(_rangeSelection, selection)) return;
         _error = null;
         _rangeSelection = selection;
         _rangeDraftTarget = expected;
-        _rangeEditorOpen = _focusEditor = true;
+        _flowOpen = false;
     }
     private void UpdateRangeDraft(PlayRecordingRangeSelection? displayed, Action update)
     {
         if (displayed is not null && ReferenceEquals(displayed, _rangeSelection)) update();
     }
-    private Task OpenTextRangeAsync(PlayRecordingTarget expected, CaptureTextItem? first, CaptureTextItem? last) => RunAsync(async () =>
+    private Task PickRangeEndAsync(PlayRecordingTarget expected, CaptureTextItem first, CaptureTextItem last) => RunAsync(async () =>
     {
-        if (first is null || last is null || _rangeSelection is not null
+        if (!ReferenceEquals(first, _rangeFirst) || _rangeSelection is not null
             || ViewingLiveRecord && (_pendingLiveRange is not null || _snapshot.RangeStart is not null)) return;
-        OpenRangeDraft(await RecordingOperations.SelectDesktopRangeAsync(expected, first, last), expected);
+        var selection = await RecordingOperations.SelectDesktopRangeAsync(expected, first, last);
+        _rangeLast = last;
+        OpenRangeDraft(selection, expected);
     });
     /// <summary>Discards only the displayed draft; dismissal and service errors preserve its data.</summary>
     private Task CancelRangeDraftAsync(PlayRecordingTarget expected, PlayRecordingRangeSelection draft) => RunAsync(async () =>
@@ -1525,9 +1455,9 @@
             _snapshot = CaptureService.Snapshot;
         }
         ClearRangeDraft();
+        ClearTextRange();
         if (_finishTarget is not null) BackFromFinish();
         else _restoreFocus = true;
-        _message = "区間指定を破棄しました。";
     }, failureLabel: "区間破棄失敗");
 
     /// <summary>Saves the bound range without replacing the displayed text page or scroll position.</summary>
@@ -1543,7 +1473,6 @@
         ClearTextRange();
         _pendingLiveRange = null;
         _restoreFocus = true;
-        _message = $"区間「{name}」を保存しました。";
         if (finish is not null)
         {
             // Accept only the token advance from this save, not a concurrent session or operation change.
@@ -1554,7 +1483,6 @@
                 throw ScopeChanged();
             await RecordingOperations.FinishDesktopAsync(current);
             await ReadRecordingStateAsync();
-            _message = $"区間「{name}」を保存し、記録を終了しました。";
         }
         await LoadScopeListsAsync();
         if (_unregisteredOnly) await LoadItemsAsync();
@@ -1563,7 +1491,7 @@
     /// <summary>A retained draft is writable only in its original record and session.</summary>
     private void RequireRangeDraft(PlayRecordingTarget expected, PlayRecordingRangeSelection draft)
     {
-        if (!_rangeEditorOpen || !ReferenceEquals(draft, _rangeSelection) || _recordId != draft.CaptureGameId ||
+        if (!ReferenceEquals(draft, _rangeSelection) || _recordId != draft.CaptureGameId ||
             (draft.Live ? !ViewingLiveRecord || expected.SessionId != draft.Target.SessionId ||
                 PlayRecordingOperations.DesktopTarget(_snapshot, _profileId) != expected : expected != _rangeDraftTarget))
             throw ScopeChanged();
@@ -1794,13 +1722,12 @@
         _restoreToolsFocus |= _exportOpen || _savedScenes is not null || _historyDialog == HistoryDialog.Manage
             || _screenshotSettingsOpen || (_settingsOpen && !_settingsForConnection);
         _savedScenes = null;
-        CancelWindowPick(); _rangeEditorOpen = _finishOpen = false; _finishTarget = null; _error = null; _independentFlowConfirm = false; _exportDraft = null; _screenshotSettingsOpen = false; _pausedCandidates = null; _partition = null; _settingsOpen = false; _bulkOpen = false; _historyDialog = HistoryDialog.None; _deletionTargets = []; _restoreFocus = true;
+        CancelWindowPick(); _finishOpen = false; _finishTarget = null; _error = null; _independentFlowConfirm = false; _exportDraft = null; _screenshotSettingsOpen = false; _pausedCandidates = null; _partition = null; _settingsOpen = false; _bulkOpen = false; _historyDialog = HistoryDialog.None; _deletionTargets = []; _restoreFocus = true;
     }
     [JSInvokable] public void CloseEditorFromKeyboard(string? viewKey)
     {
         if (_displayedScope?.ViewKey != viewKey || _stop.IsCancellationRequested || _busy) return;
-        if (_rangeEditorOpen) HideRangeDraft();
-        else if (_finishOpen) BackFromFinish();
+        if (_finishOpen) BackFromFinish();
         else CloseEditors();
         StateHasChanged();
     }
@@ -1900,7 +1827,7 @@
         CancelWindowPick(); _stop.Cancel();
         ReleaseHistoryObservation();
         if (_module is not null) { try { if (_observedFeed.Id is not null) await _module.InvokeVoidAsync("unobserveFeedCommands", _observedFeed); await _module.DisposeAsync(); } catch (JSDisconnectedException) { } }
-        if (_liveFeedModule is not null) { try { await _liveFeedModule.DisposeAsync(); } catch (JSDisconnectedException) { } }
+        if (_liveFeedModule is not null) { try { await _liveFeedModule.InvokeVoidAsync("unobserveOlderText", _observedFeed); await _liveFeedModule.DisposeAsync(); } catch (JSDisconnectedException) { } }
         _self?.Dispose(); _stop.Dispose();
     }
 }

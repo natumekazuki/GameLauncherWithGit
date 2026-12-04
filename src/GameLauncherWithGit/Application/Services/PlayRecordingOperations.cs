@@ -222,7 +222,7 @@ public sealed partial class PlayRecordingOperations(ScenarioCaptureService captu
             || row.StartPosition.CompareTo(first.StartPosition) > 0 || row.EndPosition.CompareTo(first.EndPosition) < 0)
             throw new CaptureRangeConflictException("正式記録中の記録先にある本文を選んでください。");
         var ranges = await store.GetCaptureRangesAsync(expected.HistoryRoot);
-        capture.StartRangeFromHistory(expected.HistoryRoot, expected.SessionId, expected.Version, row.StartPosition, ranges);
+        capture.StartRangeFromHistory(expected.HistoryRoot, expected.SessionId, expected.Version, first.StartPosition, ranges);
     }
 
     private Task<PlayRecordingRangeSelection> EndRangeCore(PlayRecordingTarget expected)

@@ -17,9 +17,7 @@ public partial class Capture
     [JSInvokable]
     public Task OpenRowDeletionFromMenuAsync(string viewKey, string rowId)
     {
-        if (_displayedScope is not { } scope || scope.ViewKey != viewKey ||
-            RequestedGameId != _loadedGameId || _busy || _flowOpen || EditorOpen || _pickingRange || !long.TryParse(rowId, out var id) ||
-            _items.FirstOrDefault(item => item.Id == id) is not { } item) return Task.CompletedTask;
+        if (!TryGetRowMenuItem(viewKey, rowId, out var scope, out var item)) return Task.CompletedTask;
 
         return RunAsync(async () =>
         {
@@ -35,6 +33,44 @@ public partial class Capture
         }, failureLabel: "本文行を確認できませんでした");
     }
 
+    private bool TryGetRowMenuItem(string viewKey, string rowId, out DisplayedScope scope, out CaptureTextItem item)
+    {
+        scope = _displayedScope!;
+        item = null!;
+        if (scope is null || scope.ViewKey != viewKey || RequestedGameId != _loadedGameId ||
+            _busy || _flowOpen || EditorOpen || _pickingRange || !long.TryParse(rowId, out var id) ||
+            _items.FirstOrDefault(row => row.Id == id) is not { } found) return false;
+        item = found;
+        return true;
+    }
+
+    private string? RowRangeAction(CaptureTextItem row)
+    {
+        if (_rangeSelection is not null || _ranges.Any(range => range.End.CompareTo(row.StartPosition) > 0)) return null;
+        if (!HistoryCaptureActive) return "assign";
+        return ViewingLiveRecord && _snapshot.Recording && _snapshot.RangeCanStart && _pendingLiveRange is null ? "start" : null;
+    }
+
+    [JSInvokable]
+    public Task UseRowRangeFromMenuAsync(string viewKey, string rowId, int offset, string action)
+    {
+        if (!TryGetRowMenuItem(viewKey, rowId, out var scope, out var item) ||
+            offset < item.Start || offset >= item.EndPosition.Offset) return Task.CompletedTask;
+        var row = item with { Start = offset, Length = item.EndPosition.Offset - offset };
+        if (RowRangeAction(row) != action) return Task.CompletedTask;
+        if (action == "start")
+            return StartLiveRangeFromRowAsync(PlayRecordingOperations.DesktopTarget(_snapshot, _profileId), row);
+
+        return RunAsync(async () =>
+        {
+            await RequireCurrentScopeAsync(scope);
+            var ranges = await Store.GetCaptureRangesAsync(scope.RecordId);
+            await RequireCurrentScopeAsync(scope);
+            if (HistoryCaptureActive || ranges.Any(range => range.End.CompareTo(row.StartPosition) > 0)) return;
+            _rangeFirst = row;
+        }, failureLabel: "本文からの区間指定失敗");
+    }
+
     /// <summary>Deletes only the confirmed occurrence through the existing desktop history gate.</summary>
     private Task ConfirmRowDeletionAsync(RowDeletion row, PlayRecordingTarget target) => RunAsync(async () =>
     {
@@ -43,7 +79,6 @@ public partial class Capture
         await WithHistoryWriteAsync(row.Scope, target, async recordId =>
         {
             if (row.Target.RecordId != recordId || RequestedGameId != _loadedGameId) throw ScopeChanged();
-            if (HistoryCaptureActive) throw new InvalidOperationException("取得を停止してから削除してください。");
             // The store compares the full occurrence identity again before writing.
             _screenshotCleanup = (await Store.DeleteCaptureOccurrenceAsync(recordId, row.Target)).ScreenshotCleanup;
         });

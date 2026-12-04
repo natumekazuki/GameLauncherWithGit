@@ -3,8 +3,8 @@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 
-<section class="scenario-flow" aria-label="シナリオのフローチャート" data-flow-chart-id="@_chartId"
-         data-flow-drag-enabled="@(_mode == EditMode.None ? "" : null)" @ref="_root" @onkeydown="HandleKeys">
+<section class="scenario-flow" aria-label="シナリオのフローチャート"
+         data-flow-drag-enabled="@(_mode is EditMode.None or EditMode.Target ? "" : null)" @ref="_root" @onkeydown="HandleKeys">
     @if (_nodes.Length == 0)
     {
         <p class="flow-empty">経路なし</p>
@@ -13,15 +13,10 @@
     {
         <div class="flow-workarea">
             <div class="flow-frame-bar">
-                <div class="flow-edit @(_mode != EditMode.None ? "flow-edit-active" : null)" role="group" aria-label="フローの編集">
-                    @if (_mode == EditMode.None)
-                    {
-                        <button type="button" class="scenario-action flow-entry" @onclick="StartConnection"><CaptureIcon Name="Link" />接続</button>
-                        <button type="button" class="scenario-action flow-entry" @onclick="StartMerge"><CaptureIcon Name="Join" />マージ</button>
-                    }
-                    else
-                    {
-                        var target = EditTarget;
+                @if (_mode != EditMode.None)
+                {
+                    <div class="flow-edit flow-edit-active" role="group" aria-label="フローの編集">
+                        @{ var target = EditTarget; }
                         <div class="flow-edit-summary">
                             <div class="flow-edit-context" role="status">
                                 <strong>@EditLabel</strong>
@@ -47,33 +42,30 @@
                                 case EditMode.MergePreview:
                                     <button type="button" class="scenario-action scenario-action--primary" @ref="_editAction" @onclick="SaveAsync" disabled="@_busy">保存</button>
                                     break;
-                                case EditMode.MergeFrom:
-                                    <button type="button" class="scenario-action" disabled="@(_mergeFrom.Count == 0)"
-                                            @onclick="ChooseMergeTargets">マージ先へ</button>
-                                    break;
-                                case EditMode.MergeTo:
-                                    <button type="button" class="scenario-action" disabled="@(_mergeTo.Count == 0 || _busy)" @onclick="PreviewAsync">プレビュー</button>
+                                case EditMode.MergeSelection:
+                                    <button type="button" class="scenario-action" disabled="@(!CanPreviewMerge || _busy)" @onclick="PreviewAsync">プレビュー</button>
                                     break;
                             }
-                            @if (_mode is EditMode.MergeTo or EditMode.MergePreview)
+                            @if (_mode == EditMode.MergePreview)
                             {
                                 <button type="button" class="scenario-action" @onclick="ChooseAgain" disabled="@_busy">選び直す</button>
                             }
                             <button type="button" class="scenario-action" @onclick="CancelEdit" disabled="@_busy">取消</button>
                         </div>
-                    }
-                </div>
+                        @if (_mode == EditMode.MergeSelection && _mergeNodes.Count > 1)
+                        {
+                            <div class="flow-merge-roles">
+                                @foreach (var selection in _mergeNodes)
+                                {
+                                    <button @key="selection.Id" type="button" class="scenario-action" disabled="@_busy" @onclick="() => SwapMergeRole(selection.Id)">
+                                        @(selection.From ? "元：" : "先：")@selection.Label
+                                    </button>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
                 <div class="flow-view-controls">
-                    @if (Diagram.Charts.Count > 1)
-                    {
-                        <select aria-label="フローチャート" class="scenario-focus" @bind="_chartId" @bind:after="ChangeChart">
-                            @for (var i = 0; i < Diagram.Charts.Count; i++)
-                            {
-                                var chart = Diagram.Charts[i];
-                                <option value="@chart.Id">フロー @(i + 1)</option>
-                            }
-                        </select>
-                    }
                     @if (!MatchingComplete)
                     {
                         <span class="flow-matching" role="status">照合途中</span>
@@ -87,12 +79,12 @@
                             </svg>
                         </button>
                         <button type="button" class="scenario-action" @onclick="ZoomOut" disabled="@(_fit || _zoomIndex == 0)" aria-label="縮小">−</button>
-                        <output aria-live="polite">@(_fit ? "全体" : _overview ? "自動" : $"{Zoom}%")</output>
+                        <output aria-live="polite">@(_fit ? "全体" : $"{Zoom}%")</output>
                         <button type="button" class="scenario-action" @onclick="ZoomIn" disabled="@(!_fit && _zoomIndex == ZoomLevels.Length - 1)" aria-label="拡大"><CaptureIcon Name="Plus" /></button>
                     </div>
                 </div>
             </div>
-            <div @key="_viewportRevision" class="flow-viewport @(_fit ? "flow-viewport-fit" : _overview ? "flow-viewport-overview" : "") scenario-focus"
+            <div class="flow-viewport @(_fit ? "flow-viewport-fit" : null) scenario-focus"
                  tabindex="0" role="region" aria-label="物語の経路" @ref="_viewport">
                 <svg class="flow-surface" width="@Scaled(_canvasWidth)" height="@Scaled(_canvasHeight)" viewBox="@($"0 0 {_canvasWidth} {_canvasHeight}")" preserveAspectRatio="xMidYMin meet">
                     <defs>
@@ -138,11 +130,18 @@
                                        width="@(NodeWidth + FocusInset * 2)" height="@(NodeHeight + FocusInset * 2)">
                             <div class="flow-node-frame" xmlns="http://www.w3.org/1999/xhtml">
                                 <button type="button" class="flow-node scenario-focus @NodeSelection(node.Id)" data-flow-node-id="@node.Id"
-                                        aria-pressed="@(IsPickingNode ? NodeSelection(node.Id) is not null ? "true" : "false" : null)"
                                         title="@node.Name" @onclick="() => OpenNodeAsync(node)">
                                     <span class="flow-node-number">@_numbers[node.Id]</span>
                                     <span>@node.Name</span>
                                 </button>
+                                @if (_mode != EditMode.MergePreview)
+                                {
+                                    <button type="button" class="flow-node-tool scenario-focus" title="ここから接続" aria-label="@($"{node.Name}から接続")"
+                                            data-flow-link-id="@node.Id" disabled="@(_busy || _draft is not null)" @onclick="() => BeginConnection(node.Id)"><CaptureIcon Name="Link" /></button>
+                                    <button type="button" class="flow-node-tool scenario-focus" title="マージに選ぶ" aria-label="@($"{node.Name}をマージに選ぶ")"
+                                            aria-pressed="@(_mergeNodes.Any(selection => selection.Id == node.Id) ? "true" : "false")"
+                                            disabled="@(_busy || _draft is not null)" @onclick="() => ToggleMergeNode(node.Id)"><CaptureIcon Name="Join" /></button>
+                                }
                             </div>
                         </foreignObject>
                     }

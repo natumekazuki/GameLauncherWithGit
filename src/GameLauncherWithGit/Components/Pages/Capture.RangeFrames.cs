@@ -31,6 +31,7 @@ public partial class Capture
                 await LoadItemsAsync();
             }
         }, failureLabel: failureLabel));
+        StateHasChanged();
         return saved;
     }
 }

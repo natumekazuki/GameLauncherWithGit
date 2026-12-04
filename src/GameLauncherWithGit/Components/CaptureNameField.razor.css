@@ -1,0 +1,30 @@
+.capture-name-field { display:grid; gap:.4rem; min-width:0; }
+.capture-name-input {
+    display:flex; min-width:0; align-items:stretch;
+    border:1px solid var(--scenario-border); border-radius:.32rem; background:var(--scenario-input);
+}
+.capture-name-input input {
+    flex:1; min-width:0; width:100%; min-height:2.75rem; padding:.5rem;
+    background:transparent; color:var(--scenario-text); border:0; border-radius:.32rem;
+}
+.capture-name-toggle, .capture-name-option {
+    border:0; background:transparent; color:var(--scenario-text); cursor:pointer;
+}
+.capture-name-toggle {
+    flex:none; display:grid; place-items:center; width:2.75rem; padding:0;
+    border-inline-start:1px solid var(--scenario-border);
+}
+.capture-name-toggle ::deep svg { width:1rem; height:1rem; transform:rotate(90deg); }
+.capture-name-toggle[aria-expanded="true"] ::deep svg { transform:rotate(-90deg); }
+.capture-name-toggle:hover:not(:disabled), .capture-name-option:hover, .capture-name-option[aria-selected="true"] {
+    background:var(--scenario-surface-raised, var(--scenario-border));
+}
+.capture-name-field ul[popover] {
+    position:fixed; inset:auto; box-sizing:border-box;
+    list-style:none; margin:0; padding:.3rem; overflow-y:auto; overscroll-behavior:contain;
+    border:1px solid var(--scenario-border); border-radius:.32rem; background:var(--scenario-input);
+}
+.capture-name-option {
+    display:block; inline-size:100%; min-height:2.75rem; padding:.4rem .5rem;
+    border-radius:.25rem; text-align:start; overflow-wrap:anywhere;
+}

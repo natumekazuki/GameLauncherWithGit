@@ -13,6 +13,26 @@ public partial class PlayRecordingPanel
     private int _wakeQueued;
 
     private bool CanReadLiveText => !_disposed && !_statusError;
+    private bool UnfilteredText => !_unregisteredOnly && _textSearch is null && _speakerSearch is null;
+
+    [JSInvokable]
+    public async Task ReadOlderTextAsync()
+    {
+        if (_pane != Pane.Text || _busy || _textError || _nextBefore is not { } before || _textItems is not { } current
+            || _state is not { } state || _liveFeed is not { } module) return;
+        var target = ForDisplay(state);
+        PlayRecordingPage? older = null;
+        await ReadAsync(target, "older text", gameId => Operations.GetItemsAsync(gameId, target.Recording, TextBatchSize,
+            before: before, textSearch: _textSearch, speakerSearch: _speakerSearch, unregisteredOnly: _unregisteredOnly),
+            value => older = value, () => { if (ReferenceEquals(current, _textItems)) _textError = true; });
+        if (older is null || !IsWorkspaceCurrent(target) || !ReferenceEquals(current, _textItems) || _pane != Pane.Text) return;
+        var anchor = await module.InvokeAsync<CaptureReadingAnchor?>("rangeReadingAnchor", _textScroller);
+        if (!IsWorkspaceCurrent(target) || !ReferenceEquals(current, _textItems) || _pane != Pane.Text) return;
+        _restoreRangeReadingAnchor = anchor;
+        ApplyTextPage(new([.. older.Items, .. current], older.HasMore));
+        StateHasChanged();
+        await LoadImageCountsAsync();
+    }
 
     /// <summary>Coalesces wakeups without doing browser or history I/O on the capture writer.</summary>
     private void OnLiveFeedCommitted(ScenarioLiveFeedVersion _) => QueueFeedWake();
@@ -84,7 +104,9 @@ public partial class PlayRecordingPanel
         try
         {
             PlayRecordingPage? page = null;
-            await ReadAsync(target, "live text", gameId => Operations.GetLiveItemsAsync(gameId, target.Recording, version, TextPageSize),
+            var previous = _textItems ?? [];
+            var from = body is not null && UnfilteredText ? previous.TakeLast(TextBatchSize).FirstOrDefault()?.StartPosition : null;
+            await ReadAsync(target, "live text", gameId => Operations.GetLiveItemsAsync(gameId, target.Recording, version, TextBatchSize, from),
                 value => page = value, () => { if (CanPublish()) _textError = true; });
             if (page is null || !CanPublish()) return;
             if (body is null)
@@ -98,6 +120,9 @@ public partial class PlayRecordingPanel
             else
             {
                 // 変えるのは一覧の条件だけ。詳細・画像・訂正・確認はそれぞれの対象に結び付いたままにする。
+                if (from is not null)
+                    page = new([.. (UnfilteredText ? _textItems ?? [] : previous).TakeWhile(row => row.StartPosition.CompareTo(from) < 0), .. page.Items],
+                        _nextBefore is not null);
                 ResetLiveTextQuery();
                 ApplyTextPage(page);
                 _appliedFeedRevision = body.Revision;

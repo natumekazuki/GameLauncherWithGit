@@ -232,7 +232,7 @@ sequenceDiagram
 | SaveLinkService | Scoped | 画面操作/起動前処理からセーブリンク管理を扱うため |
 
 ## 9. 永続化
-- 通常の保存先: `FileSystem.AppDataDirectory`。開発・検証時に切り替える手順は[隔離したUI確認](../../README.md#windows-での-ui-確認)を参照する。
+- 通常の保存先: `FileSystem.AppDataDirectory`。開発・検証時に切り替える手順は[隔離したUI確認](../development.md#windows-での-ui-確認)を参照する。
 - 保存対象
   - `game-library.db`: ゲーム設定（タイトル、実行ファイル、関連リポジトリ、サムネイルパス、状態、最終プレイ日時）
     - `GameSaveLinks` テーブル: ゲームごとのセーブリンク定義（`LocalPath`、`TargetPath`、`EnsureOnLaunch`、`OrderNo`）
@@ -347,4 +347,4 @@ sequenceDiagram
   - なし（MVP定義範囲）
 
 ## 13. Windows 配布モデル（Unpackaged / MSIX）
-開発時のローカル実行は Unpackaged、配布時は MSIX を使用する。準備と実行は[Windows 開発環境](../../README.md#windows-開発環境)、署名・サイドロード用の番号と配布前確認は[Windows 配布運用](windows-msix-keyvault-signing.md)を参照する。
+開発時のローカル実行は Unpackaged、配布時は MSIX を使用する。準備と実行は[Windows 開発環境](../development.md#windows-開発環境)、署名・サイドロード用の番号と配布前確認は[Windows 配布運用](windows-msix-keyvault-signing.md)を参照する。

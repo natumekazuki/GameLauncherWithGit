@@ -3,11 +3,11 @@
 @inject IJSRuntime JS
 
 <div class="scenario-range-feed" @ref="_feed" tabindex="-1" @onkeydown="CancelOnEscape">
-    @if (_edit is not null && !_frames.Any(frame => frame.Range?.Id == _edit.Range.Id))
+    @DraftContent
+    @if (_edit is { } activeEdit)
     {
-        <section class="scenario-range-frame" aria-label="@RangeName(_edit.Range)">
-            <strong>@RangeName(_edit.Range)</strong>
-            @Editor(_edit)
+        <section class="scenario-range-toolbar" aria-label="@RangeName(activeEdit.Range)">
+            @Editor(activeEdit)
         </section>
     }
     @foreach (var frame in _frames)
@@ -17,8 +17,7 @@
             var edit = _edit?.Range.Id == range.Id ? _edit : null;
             <section class="scenario-range-frame" aria-label="@RangeName(range)" @key="range.Id">
                 <header class="scenario-range-frame-heading">
-                    <button type="button" class="scenario-range-frame-title scenario-focus" disabled="@Disabled"
-                            @onclick="() => ReadRange.InvokeAsync(range.Id)">@RangeName(range)</button>
+                    <strong class="scenario-range-frame-title">@RangeName(range)</strong>
                     @if (range.Tags.Length > 0) { <small>@string.Join(" · ", range.Tags)</small> }
                     @if (edit is null && CanEdit)
                     {
@@ -28,13 +27,7 @@
                                 @onclick="() => BeginEdit(range)"><CaptureIcon Name="Edit" /></button>
                     }
                 </header>
-                @if (edit is not null)
-                {
-                    @Editor(edit)
-                    @Edge(true)
-                }
                 @foreach (var row in frame.Rows) { @RenderRow(row) }
-                @if (edit is not null) { @Edge(false) }
             </section>
         }
         else
@@ -51,7 +44,9 @@
     [Parameter, EditorRequired] public Func<CaptureRange, string> RangeName { get; set; } = default!;
     [Parameter, EditorRequired] public Func<RangeEdit, Task<bool>> Save { get; set; } = default!;
     [Parameter] public Func<CaptureRange, Task<bool>>? Delete { get; set; }
-    [Parameter] public EventCallback<long> ReadRange { get; set; }
+    [Parameter] public RenderFragment? DraftContent { get; set; }
+    [Parameter] public CapturePosition? DraftStart { get; set; }
+    [Parameter] public CapturePosition? DraftEnd { get; set; }
     [Parameter] public IReadOnlyList<string> AvailableTags { get; set; } = [];
     [Parameter] public IReadOnlyList<string> SuggestedTags { get; set; } = [];
     [Parameter] public string ModulePath { get; set; } = "./scenario-live-feed.js";
@@ -59,7 +54,7 @@
     [Parameter] public bool CanEdit { get; set; }
     [Parameter] public bool Web { get; set; }
 
-    public sealed record Row(CaptureTextItem Source, CaptureTextItem Text)
+    public sealed record Row(CaptureTextItem Source, CaptureTextItem Text, bool InRange, bool EditingRange)
     {
         public bool FirstSlice => Source.Start == Text.Start;
     }
@@ -78,8 +73,6 @@
     private List<Frame> _frames = [];
     private List<Row> _rows = [];
     private RangeEdit? _edit;
-    private bool? _selectStart;
-    private bool _confirmDelete;
     private string? _boundaryError;
     private (long RangeId, string? Edge)? _focus;
     private ElementReference _feed;
@@ -121,60 +114,60 @@
 
     private void AddSlice(CaptureTextItem item, int start, int end, CaptureRange? range)
     {
-        var row = new Row(item, item with { Start = start, Length = end - start });
+        var row = new Row(item, item with { Start = start, Length = end - start }, range is not null, false);
         _rows.Add(row);
         if (_frames.Count == 0 || _frames[^1].Range?.Id != range?.Id) _frames.Add(new(range, []));
         _frames[^1].Rows.Add(row);
     }
 
-    private RenderFragment RenderRow(Row row) => @<div class="scenario-range-row" @key="row.Text.StartPosition" data-scenario-range-row="@PositionKey(row.Text)">
-        <div class="scenario-range-row-content" inert="@(_selectStart is not null)">@RowContent(row)</div>
-        @if (_selectStart is { } start)
+    private RenderFragment RenderRow(Row row) => @<div class="scenario-range-row" @key="row.Text.StartPosition" data-scenario-range-row="@PositionKey(row.Text)"
+        data-range-draft="@(DraftStart is { } start && start.CompareTo(row.Text.EndPosition) < 0 &&
+            (DraftEnd is null || row.Text.StartPosition.CompareTo(DraftEnd) < 0) ? "" : null)">
+        <div class="scenario-range-row-content">@RowContent(_edit is null ? row : row with { EditingRange = true })</div>
+        @if (_edit is not null)
         {
-            <button type="button" class="scenario-range-target scenario-focus" disabled="@Disabled"
-                    aria-label="@($"{(start ? "ここから" : "ここまで")}：{row.Text.Text}")"
-                    @onclick="() => MoveEdge(row, start, restoreFocus: true)"></button>
+            <div class="scenario-range-row-actions">
+                <button type="button" class="scenario-action" disabled="@Disabled" title="ここから"
+                        aria-label="@($"ここから：{row.Text.Text}")" @onclick="() => MoveEdge(row, true, restoreFocus: true)"><CaptureIcon Name="Start" /></button>
+                <button type="button" class="scenario-action" disabled="@Disabled" title="ここまで"
+                        aria-label="@($"ここまで：{row.Text.Text}")" @onclick="() => MoveEdge(row, false, restoreFocus: true)"><CaptureIcon Name="End" /></button>
+            </div>
         }
     </div>;
 
     private RenderFragment Edge(bool start) => @<button type="button" class="scenario-range-edge scenario-focus"
         data-scenario-range-edge="@(start ? "start" : "end")" data-scenario-range-id="@_edit?.Range.Id"
-        aria-pressed="@(_selectStart == start ? "true" : "false")"
-        disabled="@(Disabled || _confirmDelete)" @onclick="() => _selectStart = _selectStart == start ? null : start"
+        title="@EdgeText(start)" disabled="@Disabled"
         @onkeydown="args => NudgeEdge(start, args)">
-        <CaptureIcon Name="@(start ? "Start" : "End")" />@(start ? "開始位置" : "終了位置")
+        <CaptureIcon Name="@(start ? "Start" : "End")" /><span>@(start ? "開始位置" : "終了位置")</span><span class="scenario-range-edge-text">@EdgeText(start)</span>
     </button>;
 
+    private string? EdgeText(bool start) => _edit is not { } edit ? null : start
+        ? _rows.FirstOrDefault(row => row.Text.StartPosition == edit.Start)?.Text.Text
+        : _rows.LastOrDefault(row => row.Text.EndPosition == edit.End)?.Text.Text;
+
     private RenderFragment Editor(RangeEdit edit) => @<div class="scenario-range-frame-edit">
-        @if (_confirmDelete)
-        {
-            <p>「@RangeName(edit.Range)」の区間だけを削除します。本文は残ります。</p>
-            <div class="scenario-range-frame-actions">
-                <button type="button" class="scenario-action" disabled="@Disabled" @onclick="() => _confirmDelete = false">取消</button>
-                <button type="button" class="scenario-action" disabled="@Disabled" @onclick="() => DeleteAsync(edit)">区間を削除</button>
-            </div>
-        }
-        else
-        {
             <details class="scenario-range-frame-fields">
-                <summary class="scenario-focus">名前・タグ</summary>
+                <summary class="scenario-focus">名前・タグ <strong>@RangeName(edit.Range)</strong></summary>
                 <CaptureRangeFields @bind-Name="edit.Name" @bind-Tags="edit.Tags"
+                                    ExistingNames="@(Ranges.Select(range => range.Name))" Web="Web"
                                     AvailableTags="AvailableTags" SuggestedTags="SuggestedTags" Disabled="Disabled" />
             </details>
             <div class="scenario-range-frame-actions">
+                @Edge(true)
+                @Edge(false)
                 <button type="button" class="scenario-action scenario-action--primary" disabled="@(Disabled || string.IsNullOrWhiteSpace(edit.Name))"
                         @onclick="() => SaveAsync(edit)">保存</button>
                 <button type="button" class="scenario-action" disabled="@Disabled" @onclick="CancelEdit">取消</button>
                 @if (Delete is not null)
                 {
-                    <button type="button" class="scenario-action" disabled="@Disabled" @onclick="ConfirmDelete">区間を削除…</button>
+                    <button type="button" class="scenario-action" title="本文は残ります" disabled="@Disabled" @onclick="() => DeleteAsync(edit)">区間を解除</button>
                 }
                 @if (_boundaryError is { } error)
                 {
                     <CaptureFailureDetails Label="境界を変更できません" Detail="@error" Web="Web" />
                 }
             </div>
-        }
     </div>;
 
     private void BeginEdit(CaptureRange range)
@@ -184,32 +177,18 @@
         _focus = (range.Id, "start");
     }
 
-    private void ConfirmDelete()
-    {
-        _selectStart = null;
-        _confirmDelete = true;
-    }
-
     private void CancelEdit()
     {
         _focus = _edit is { } edit ? (edit.Range.Id, null) : null;
         _edit = null;
-        _selectStart = null;
         _boundaryError = null;
-        _confirmDelete = false;
         BuildFrames();
     }
 
     private void CancelOnEscape(KeyboardEventArgs args)
     {
         if (Disabled || args.Key != "Escape" || args.IsComposing) return;
-        if (_selectStart is { } start && _edit is { } edit)
-        {
-            _selectStart = null;
-            _focus = (edit.Range.Id, start ? "start" : "end");
-        }
-        else if (_confirmDelete) _confirmDelete = false;
-        else if (_edit is not null) CancelEdit();
+        if (_edit is not null) CancelEdit();
     }
 
     private void MoveEdge(Row row, bool start, bool restoreFocus = false)
@@ -230,7 +209,6 @@
         }
         edit.Start = nextStart;
         edit.End = nextEnd;
-        _selectStart = null;
         _boundaryError = null;
         if (restoreFocus) _focus = (edit.Range.Id, start ? "start" : "end");
         BuildFrames();

@@ -29,11 +29,6 @@
     min-inline-size: 0;
 }
 .flow-edit { border-start-start-radius: inherit; }
-.flow-edit .flow-entry {
-    background: transparent;
-    border-color: transparent;
-}
-.flow-edit .flow-entry:hover { background: var(--scenario-action-hover); }
 .flow-edit-active {
     display: grid;
     grid-template-columns: minmax(0, 23rem) auto;
@@ -68,23 +63,14 @@
     padding-inline: .25rem;
 }
 .flow-edit-actions .scenario-action { white-space: nowrap; }
+.flow-merge-roles { grid-column: 1 / -1; display:flex; flex-wrap:wrap; gap:.25rem; min-inline-size:0; }
 
 .flow-view-controls {
+    grid-column: 2;
     flex-wrap: wrap;
     justify-content: flex-end;
     border-inline-start: 1px solid var(--scenario-border);
     font-size: .875rem;
-}
-.flow-view-controls > select.scenario-focus {
-    min-block-size: 2.75rem;
-    inline-size: auto;
-    min-inline-size: 0;
-    padding: .35rem;
-    border: 1px solid var(--scenario-border);
-    border-radius: .45rem;
-    background: var(--scenario-input);
-    color: inherit;
-    font: inherit;
 }
 
 .flow-zoom {
@@ -123,7 +109,6 @@
 }
 .flow-viewport:focus-visible { outline-offset: calc(-1 * var(--scenario-focus-offset)); }
 .flow-surface { display: block; max-inline-size: none; margin-inline: auto; }
-.flow-viewport-overview .flow-surface { max-inline-size: 100%; block-size: auto; }
 .flow-viewport-fit { overflow: hidden; }
 .flow-viewport-fit .flow-surface {
     position: absolute;
@@ -146,7 +131,7 @@
 .flow-edge-revisit { stroke-dasharray: 5 3; }
 .flow-arrow { fill: var(--scenario-muted); }
 .flow-arrow-selected { fill: #a4c8ff; }
-.flow-node-frame { box-sizing: border-box; width: 100%; height: 100%; padding: 6px; }
+.flow-node-frame { box-sizing:border-box; width:100%; height:100%; padding:6px; position:relative; }
 .flow-node {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
@@ -157,6 +142,7 @@
     width: 100%;
     height: 100%;
     padding: 8px 12px;
+    padding-inline-end: 44px;
     border: 1px solid var(--scenario-border);
     border-radius: .4rem;
     background: var(--scenario-surface);
@@ -167,6 +153,27 @@
     cursor: pointer;
 }
 .flow-node:hover { background: var(--scenario-action-hover); }
+.flow-node-tool {
+    position:absolute;
+    inset-inline-end:7px;
+    inset-block-start:7px;
+    inline-size:38px;
+    block-size:36px;
+    display:grid;
+    place-items:center;
+    padding:0;
+    border:0;
+    border-radius:.35rem;
+    background:transparent;
+    color:var(--scenario-muted);
+    cursor:pointer;
+    touch-action:none;
+}
+.flow-node-tool + .flow-node-tool { inset-block-start:44px; }
+.flow-node-tool:hover, .flow-node-tool[aria-pressed="true"], .flow-node-drag {
+    background:var(--scenario-action-hover);
+    color:var(--scenario-text);
+}
 .flow-node-from, .flow-node-to, .flow-node-drag {
     background: var(--scenario-selected);
     box-shadow: inset 0 0 0 2px #a4c8ff;
@@ -191,6 +198,7 @@
     }
     .flow-edit-actions .scenario-action { padding-inline: .4rem; }
     .flow-view-controls {
+        grid-column: 1;
         border-inline-start: 0;
         border-block-start: 1px solid var(--scenario-border);
         justify-content: space-between;

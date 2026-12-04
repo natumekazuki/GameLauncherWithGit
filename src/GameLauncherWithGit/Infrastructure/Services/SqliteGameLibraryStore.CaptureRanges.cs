@@ -258,7 +258,7 @@ public sealed partial class SqliteGameLibraryStore
     public async Task<IReadOnlyList<CaptureTextItem>> GetGameCaptureItemsAsync(long profileId, int limit = 200, int offset = 0,
         long? labelId = null, bool unclassifiedOnly = false, bool latest = false, long? rangeId = null, CaptureKind? kind = null,
         string? textSearch = null, string? speakerSearch = null, CapturePosition? before = null, CaptureRangeSelection? interval = null,
-        bool unregisteredOnly = false)
+        bool unregisteredOnly = false, CapturePosition? from = null)
     {
         if (limit < 0 || offset < 0) throw new ArgumentOutOfRangeException(nameof(limit));
         if (interval is not null && (rangeId is not null || interval.CaptureGameId != profileId || interval.Start.CompareTo(interval.End) >= 0))
@@ -286,6 +286,7 @@ public sealed partial class SqliteGameLibraryStore
                  AND (r.StartSessionId,r.StartSequence,r.StartOffset)<(i.SessionId,i.ReceiveSequence,i.StartUtf16+i.LengthUtf16)
                  AND (r.EndSessionId,r.EndSequence,r.EndOffset)>(i.SessionId,i.ReceiveSequence,i.StartUtf16)))
              AND ($beforeSession IS NULL OR (i.SessionId,i.ReceiveSequence,i.StartUtf16)<($beforeSession,$beforeSequence,$beforeOffset))
+             AND ($fromSession IS NULL OR (i.SessionId,i.ReceiveSequence,i.StartUtf16+i.LengthUtf16)>($fromSession,$fromSequence,$fromOffset))
              AND ($range=0 OR ((i.SessionId,i.ReceiveSequence,i.StartUtf16+i.LengthUtf16)>($ss,$sq,$so)
                  AND (i.SessionId,i.ReceiveSequence,i.StartUtf16)<($es,$eq,$eo)))
             """ + $" ORDER BY i.SessionId{order},i.ReceiveSequence{order},i.StartUtf16{order} LIMIT $limit OFFSET $offset",
@@ -294,6 +295,7 @@ public sealed partial class SqliteGameLibraryStore
             ("$ss", start?.SessionId ?? 0), ("$sq", start?.Sequence ?? 0), ("$so", start?.Offset ?? 0),
             ("$es", end?.SessionId ?? 0), ("$eq", end?.Sequence ?? 0), ("$eo", end?.Offset ?? 0),
             ("$beforeSession", before?.SessionId), ("$beforeSequence", before?.Sequence), ("$beforeOffset", before?.Offset),
+            ("$fromSession", from?.SessionId), ("$fromSequence", from?.Sequence), ("$fromOffset", from?.Offset),
             ("$limit", searching || limit == 0 ? -1 : limit), ("$offset", searching ? 0 : offset));
         await using var reader = await command.ExecuteReaderAsync();
         var items = new List<CaptureTextItem>();
@@ -303,8 +305,8 @@ public sealed partial class SqliteGameLibraryStore
             var item = ReadCaptureItem(reader);
             if (start is not null)
             {
-                var (from, to) = ClipCaptureInterval(item, start, end);
-                item = item with { Start = from, Length = to - from };
+                var (clippedStart, clippedEnd) = ClipCaptureInterval(item, start, end);
+                item = item with { Start = clippedStart, Length = clippedEnd - clippedStart };
             }
             if (searching)
             {
