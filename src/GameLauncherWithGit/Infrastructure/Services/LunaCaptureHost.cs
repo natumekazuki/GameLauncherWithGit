@@ -211,6 +211,40 @@ public sealed class LunaCaptureHost(ILogger<LunaCaptureHost> logger) : ILunaCapt
         return result.OrderBy(x => x.Name).ToArray();
     }
 
+    public IReadOnlyList<int> GetChildProcessIds(int processId)
+    {
+        if (!OperatingSystem.IsWindows()) return [];
+        var snapshot = CreateToolhelp32Snapshot(2, 0);
+        if (snapshot == -1) return [];
+        try
+        {
+            var children = new List<int>();
+            var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>() };
+            if (Process32First(snapshot, ref entry))
+                do { if (entry.ParentId == processId) children.Add((int)entry.ProcessId); }
+                while (Process32Next(snapshot, ref entry));
+            return children;
+        }
+        finally { CloseHandle(snapshot); }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry
+    {
+        public uint Size, Usage, ProcessId;
+        public nuint DefaultHeap;
+        public uint ModuleId, Threads, ParentId;
+        public int Priority;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Executable;
+    }
+
+    [DllImport("kernel32.dll")] private static extern nint CreateToolhelp32Snapshot(uint flags, uint processId);
+    [DllImport("kernel32.dll", EntryPoint = "Process32FirstW")][return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32First(nint snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", EntryPoint = "Process32NextW")][return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32Next(nint snapshot, ref ProcessEntry entry);
+
     private static int GetProcessBits(int id)
     {
         var handle = OpenProcess(0x1000, false, id);

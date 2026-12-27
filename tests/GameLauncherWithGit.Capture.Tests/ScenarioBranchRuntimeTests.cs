@@ -527,7 +527,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.Null(_host.ConnectedProcessId);
         Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id));
 
-        await _store.SaveCaptureProfileAsync(profile with { Enabled = true });
+        await _store.SaveCaptureProfileAsync(profile with { Enabled = true, BodyExecutablePath = Environment.ProcessPath });
         Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
         Assert.True(_capture.Snapshot.Connected && _capture.Snapshot.Preview);
         var body = _host.FreezeOutput();
@@ -550,6 +550,57 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
 
         Assert.False(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
         Assert.True(_capture.Snapshot.Recording);
+    }
+
+    [Fact]
+    public async Task LegacyDefaultOnRequiresOptInWithoutLosingItsRecipe()
+    {
+        var profile = await AddGameAsync("game", enable: false);
+        await using (var connection = new SqliteConnection($"Data Source={Path.Combine(_directory.FullName, "capture.db")}"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE CaptureGames SET Enabled=1, BodyExecutablePath=$body, SettingsJson=$rules WHERE Id=$id";
+            command.Parameters.AddWithValue("$body", Environment.ProcessPath!);
+            command.Parameters.AddWithValue("$rules", System.Text.Json.JsonSerializer.Serialize(new CaptureRules { OutsideIsNarration = true }));
+            command.Parameters.AddWithValue("$id", profile.Id);
+            await command.ExecuteNonQueryAsync();
+        }
+        var legacy = (await _store.FindCaptureProfileAsync("game"))!;
+        Assert.False(legacy.Enabled);
+        Assert.Equal(Environment.ProcessPath, legacy.BodyExecutablePath);
+        Assert.True(legacy.Rules.OutsideIsNarration);
+        Assert.False(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
+        Assert.Null(_host.ConnectedProcessId);
+
+        await _store.SaveCaptureProfileAsync(legacy with { Enabled = true });
+        Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
+        Assert.True(_capture.Snapshot.Preview);
+    }
+
+    [Fact]
+    public async Task UnknownBodyWaitsForTheLaunchedChildRatherThanTryingTheLauncher()
+    {
+        await AddGameAsync("game");
+        using var stub = StartBodyProcess();
+        var stubPath = await WaitForExecutablePathAsync(stub);
+        _host.Processes = [new(stub.Id, "fixture launcher", stubPath, "fixture launcher")];
+        Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(stub.Id)));
+        Assert.True(_capture.Snapshot.NeedsProcess);
+        Assert.Null(_host.ConnectedProcessId);
+
+        using var body = StartBodyProcess();
+        using var input = body.StandardInput;
+        var path = await WaitForExecutablePathAsync(body);
+        _host.ChildIds = [body.Id];
+        _host.Processes = [new(stub.Id, "fixture launcher", stubPath, "fixture launcher"), new(body.Id, "fixture body", path, "fixture body")];
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!_capture.Snapshot.Connected) await Task.Delay(20, deadline.Token);
+        Assert.Equal(body.Id, _host.ConnectedProcessId);
+        Assert.True(_capture.Snapshot.Preview);
+        Assert.False(stub.HasExited);
+        await input.WriteLineAsync("done");
+        await stub.StandardInput.WriteLineAsync("done");
     }
 
     private async Task<CaptureProfile> AddGameAsync(string id, string? repository = null, bool enable = true)
@@ -627,6 +678,8 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         private static readonly CaptureSource Source = new((uint)Environment.ProcessId, 100, 200, 0, "body-hook", "body");
         public bool ProcessAvailable { get; set; } = true;
         public IReadOnlyList<CaptureProcess>? Processes { get; set; }
+        public IReadOnlyList<int> ChildIds { get; set; } = [];
+        public IReadOnlyList<int> GetChildProcessIds(int processId) => ChildIds;
         public int? ConnectedProcessId { get; private set; }
         public bool DeferDisconnect { get; set; }
         private int? _deferredDisconnect;

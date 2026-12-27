@@ -964,7 +964,7 @@
         if (_offerLaunchPreview)
         {
             _offerLaunchPreview = false;
-            if (!EditorOpen && ViewingSetup && _snapshot is { Preview: true, Connected: true } && _snapshot.Profile?.Id == _profileId)
+            if (!EditorOpen && ViewingSetup && _snapshot.Profile?.Id == _profileId && (_snapshot.Preview || _snapshot.NeedsProcess))
             {
                 OpenSettings(connection: true);
                 StateHasChanged();
@@ -1071,6 +1071,12 @@
         {
             _profile = next.Profile;
             LoadRuleChoices(_profile!.Rules);
+            if (next.Connected && (!prior.Connected || next.Process?.Id != prior.Process?.Id))
+            {
+                _settingsTarget = PlayRecordingOperations.DesktopTarget(next, _profileId);
+                _processId = next.Process?.Id ?? 0;
+                SetSettingsTab(2);
+            }
         }
         try { await RefreshRangeStateAsync(next); }
         catch (InvalidOperationException) when (CaptureService.Snapshot.OperationVersion != next.OperationVersion) { }
