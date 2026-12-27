@@ -43,155 +43,7 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
             new(Name.HookCode, Name.HookName, Name.Context, Name.Context2, CaptureRole.Name)] });
     }
 
-    private PlayRecordingOperations Play => new(_capture, _store, _screenshots, _store);
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "PCとWebは取得回の先頭で区間を開始できるが、一時停止からの再開後は新しい非空本文の受付まで開始できない"
-    // oracle = { type = "contract", ref = "WithMate Session Graph app-wide-design-and-implementation / app-wide-range-start-availability; docs/design/scenario-extraction.md#ゲーム単位の本文と任意区間" }
-    // fault = "再開直後や名前・空白本文だけで開始を有効にする、取得回の先頭での開始を禁止する、または新着本文の後も開始を拒否する"
-    // observable = "PCのCaptureSnapshotとWebのPlayRecordingStateの区間開始可否、再開直後の拒否文言、許可後の開始位置"
-    // observation_boundary = "public-boundary"
-    // scope = "live range start availability before the first body, during pause, and after resume"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task DesktopAndWebRangeStartWaitForNewBodyAfterResume()
-    {
-        await BeginPreviewAsync(); await _capture.ConfirmProcessAsync();
-        var play = Play;
-
-        async Task<PlayRecordingState> ExpectStartAvailabilityAsync(bool expected)
-        {
-            Assert.Equal(expected, _capture.Snapshot.RangeCanStart);
-            var state = await play.GetStateAsync("game");
-            Assert.Equal(expected, state.CanStartRange);
-            return state;
-        }
-
-        await ExpectStartAvailabilityAsync(true);
-        _host.Emit(Body, "停止前の本文");
-        _capture.PauseRecording();
-        await ExpectStartAvailabilityAsync(false);
-        _capture.ResumeRecording();
-        var resumed = await ExpectStartAvailabilityAsync(false);
-        var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() => play.StartRangeAsync("game", resumed.Target));
-        Assert.Equal("取得中のゲームで区間を開始してください。", rejected.Message);
-
-        _host.Emit(Name, "灯里");
-        _host.Emit(Body, " \t");
-        await ExpectStartAvailabilityAsync(false);
-
-        const string newBody = "再開後の本文";
-        _host.Emit(Body, newBody);
-        var ready = await ExpectStartAvailabilityAsync(true);
-        await play.StartDesktopRangeAsync(ready.Target);
-        var started = await ExpectStartAvailabilityAsync(false);
-        Assert.Equal(new CapturePosition(ready.Target.SessionId!.Value, 4, newBody.Length), started.RangeStart);
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "PCで始めWebで終了した同じ区間の同時保存は、固定された本文の境界で一度だけ成功する"
-    // oracle = { type = "contract", ref = "WithMate Session Graph play-recording-web / play-recording-web-sharing-proposal; README.md: シナリオ抽出" }
-    // fault = "端末ごとに区間状態を分ける、保存時の最新本文で終了位置を置き換える、または同じ確定区間を二重作成する"
-    // observable = "PCとWebが取得する区間選択、競合時の成功数、SQLiteの保存区間の件数・境界・タグ"
-    // observation_boundary = "public-boundary"
-    // scope = "shared live range from desktop start through web freeze and concurrent save"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task DesktopAndWebSaveTheSameFrozenLiveRangeOnlyOnce()
-    {
-        await BeginPreviewAsync(); await _capture.ConfirmProcessAsync();
-        var play = Play;
-        var profile = _capture.Snapshot.Profile!.Id;
-        var start = PlayRecordingOperations.DesktopTarget(_capture.Snapshot, profile);
-        await play.StartDesktopRangeAsync(start);
-        var live = await play.GetStateAsync("game");
-        Assert.NotNull(live.RangeStart);
-        Assert.False(live.CanEndRange);
-        _host.Emit(Body, "この本文で終了");
-        var frozen = await play.EndRangeAsync("game", live.Target);
-        var ready = await play.GetStateAsync("game");
-        Assert.Same(frozen, ready.PendingRange);
-        Assert.Same(frozen, await play.GetDesktopPendingRangeAsync(ready.Target));
-        _host.Emit(Body, "保存操作までに届いた次の本文");
-
-        static async Task<bool> Saved(Task<long> call)
-        {
-            try { return await call > 0; }
-            catch (InvalidOperationException) { return false; }
-        }
-        var successes = await Task.WhenAll(
-            Saved(play.SaveDesktopRangeAsync(ready.Target, frozen, "PC", ["PC"])),
-            Saved(play.SaveRangeAsync("game", ready.Target, frozen, "Web", ["Web"])));
-        Assert.Single(successes, saved => saved);
-        var after = await play.GetStateAsync("game");
-        Assert.Null(after.PendingRange);
-        var range = Assert.Single(await play.GetRangesAsync("game", after.Target));
-        Assert.Equal(frozen.Start, range.Start);
-        Assert.Equal(frozen.End, range.End);
-        Assert.Equal(1, range.End.Sequence);
-        Assert.Equal(range.Name, Assert.Single(range.Tags));
-        Assert.Single(await _store.GetGameCaptureItemsAsync(profile, rangeId: range.Id));
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "取得を終了して別ゲームに切り替えた場合と同じゲームの新しい取得回で、以前のWeb表示・区間を再利用できない"
-    // oracle = { type = "contract", ref = "WithMate Session Graph play-recording-web / play-web-product-coordination; play-web-recording-operations-work" }
-    // fault = "gameId一致だけで古いボタンを受け入れる、他ゲーム取得中に旧選択を書き込む、または取消済み区間を保存する"
-    // observable = "各操作の拒否、現在の取得回IDと取得状態、旧本文の可読性、両ゲームの保存区間件数"
-    // observation_boundary = "public-boundary"
-    // scope = "capture lifecycle, re-entry for the same configured game, and range cancellation"
-    // lifecycle = "permanent"
-    // risk_tags = ["authorization"]
-    // @end-test-value
-    [Fact]
-    public async Task OldTargetsCannotActAfterCancellationOrSameGameReentry()
-    {
-        await BeginPreviewAsync(); await _capture.ConfirmProcessAsync();
-        var play = Play;
-        var first = await play.GetStateAsync("game");
-        await play.StartRangeAsync("game", first.Target);
-        _host.Emit(Body, "初回本文");
-        var collecting = await play.GetStateAsync("game");
-        var frozen = await play.EndRangeAsync("game", collecting.Target);
-        var draft = await play.GetStateAsync("game");
-        await play.CancelDesktopRangeAsync(draft.Target);
-        var cancelled = await play.GetStateAsync("game");
-        Assert.Null(cancelled.PendingRange);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.SaveRangeAsync("game", cancelled.Target, frozen, "取消済み", []));
-        await play.FinishAsync("game", cancelled.Target);
-        await BeginPreviewAsync("other"); await _capture.ConfirmProcessAsync();
-        var blocked = await play.GetStateAsync("game");
-        Assert.False(blocked.CanStart);
-        Assert.True(blocked.BlockedByOtherGame);
-        Assert.Null(blocked.Target.SessionId);
-        Assert.Equal("game", blocked.Title);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.GetItemsAsync("game", blocked.Target));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.FinishAsync("game", draft.Target));
-        var other = await play.GetStateAsync("other");
-        Assert.True(other.Recording);
-        await play.FinishAsync("other", other.Target);
-
-        var beforeRestart = await play.GetStateAsync("game");
-        Assert.True(beforeRestart.CanStart);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.StartAsync("game", beforeRestart.Target));
-        var otherProfile = (await _store.FindCaptureProfileAsync("other"))!;
-        await _store.SaveCaptureProfileAsync(otherProfile with { BodyExecutablePath = "other.exe" });
-        await play.StartAsync("game", beforeRestart.Target);
-        var restarted = await play.GetStateAsync("game");
-        Assert.True(restarted.Recording);
-        Assert.NotEqual(first.Target.SessionId, restarted.Target.SessionId);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.PauseAsync("game", first.Target));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.StartRangeAsync("game", cancelled.Target));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.SaveRangeAsync("game", restarted.Target, frozen, "旧取得回", []));
-        Assert.Empty(await play.GetRangesAsync("game", restarted.Target));
-        Assert.Empty(await _store.GetCaptureRangesAsync(other.Target.ProfileId));
-        Assert.Equal("初回本文", Assert.Single((await play.GetItemsAsync("game", restarted.Target)).Items).Text);
-    }
+    private PlayRecordingOperations Play => new(_capture, _store, _screenshots);
 
     // @test-value v2
     // kind = "invariant"
@@ -227,15 +79,16 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => play.MarkAsync("game", state.Target));
         Assert.Single(_platform.GameWindowsCaptured);
         state = await play.GetStateAsync("game");
-        var image = Assert.Single(await play.GetScreenshotsAsync("game", state.Target, key));
+        var image = Assert.Single(await _store.GetEventScreenshotsAsync(state.Target.HistoryRoot, key));
         Assert.Equal(image.ImageId, result.ImageId);
-        Assert.Equal(FakePlatform.Frame.PngBytes, await play.ReadScreenshotAsync("game", state.Target, key, image.ImageId));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.ReadScreenshotAsync("game", state.Target,
+        Assert.Equal(FakePlatform.Frame.PngBytes, await _store.ReadEventScreenshotPngAsync(state.Target.HistoryRoot, key, image.ImageId));
+        await _capture.FlushPendingAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _store.ReadEventScreenshotPngAsync(state.Target.HistoryRoot,
             key with { Sequence = key.Sequence + 1 }, image.ImageId));
-        await play.FinishAsync("game", state.Target);
+        await _capture.FinishAsync();
         await BeginPreviewAsync("other"); await _capture.ConfirmProcessAsync();
         var other = await play.GetStateAsync("other");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.ReadScreenshotAsync("other", other.Target, key, image.ImageId));
+        await Assert.ThrowsAsync<ArgumentException>(() => _store.ReadEventScreenshotPngAsync(other.Target.HistoryRoot, key, image.ImageId));
     }
 
     // @test-value v2
@@ -271,150 +124,13 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         Assert.Equal(0, _screenshots.Snapshot.SavedCount);
 
         Assert.Equal(_platform.Windows[0], Assert.Single(_platform.GameWindowsCaptured));
-        Assert.Empty(await play.GetScreenshotsAsync("game", (await play.GetStateAsync("game")).Target, key));
+        Assert.Empty(await _store.GetEventScreenshotsAsync(state.Target.HistoryRoot, key));
         var desktop = PlayRecordingOperations.DesktopTarget(_capture.Snapshot, state.Target.ProfileId);
         var retry = await play.MarkDesktopAsync(desktop);
         Assert.Equal(key, retry.Event);
         Assert.NotNull(retry.ImageId);
         Assert.Equal(key, Assert.Single(await _store.GetCaptureBookmarksAsync(state.Target.ProfileId)).Event);
         await _screenshots.DisposeAsync();
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "PCによる同ゲームの取得元切替に割り込んだWeb保存は、旧区間を新しい取得回や旧履歴へ書かない"
-    // oracle = { type = "contract", ref = "WithMate Session Graph play-recording-web / play-web-recording-operations-work" }
-    // fault = "取得元の切替と区間保存が異なる排他境界を使い、すでに切替中の旧選択から保存できる"
-    // observable = "擬似接続中のWeb保存待ち、切替後の保存拒否、取得回IDとSQLite区間件数"
-    // observation_boundary = "public-boundary"
-    // scope = "independently scheduled PC capture-source switch and web save"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task WebSaveWaitsForDesktopSourceSwitchAndRejectsTheOldSelection()
-    {
-        await BeginPreviewAsync(); await _capture.ConfirmProcessAsync();
-        var play = Play;
-        var first = await play.GetStateAsync("game");
-        await play.StartRangeAsync("game", first.Target);
-        _host.Emit(Body, "切替前の本文");
-        var frozen = await play.EndRangeAsync("game", (await play.GetStateAsync("game")).Target);
-        var ready = await play.GetStateAsync("game");
-        var (entered, release) = _host.HoldNextConnection();
-        var switching = _capture.SelectProcessAsync(Environment.ProcessId, preview: false);
-        Task<long> save;
-        try
-        {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            save = play.SaveRangeAsync("game", ready.Target, frozen, "旧区間", []);
-            Assert.False(save.IsCompleted);
-        }
-        finally { release.TrySetResult(); await switching; }
-        await Assert.ThrowsAsync<InvalidOperationException>(() => save);
-        var after = await play.GetStateAsync("game");
-        Assert.NotEqual(first.Target.SessionId, after.Target.SessionId);
-        Assert.Null(after.PendingRange);
-        Assert.Empty(await play.GetRangesAsync("game", after.Target));
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "本文ページ境界は新着でずれず、話者・分類の同時訂正は表示時と同じ本文に両方反映されるか両方とも拒否される"
-    // oracle = { type = "contract", ref = "WithMate Session Graph play-recording-web / play-web-product-coordination; README.md: シナリオ抽出" }
-    // fault = "新着でページがずれる、旧表示が訂正を上書きする、不正な分類で話者だけ保存する、または正常な同時訂正で一方が消える"
-    // observable = "本文ページの列、旧表示拒否、不正な分類の後の不変行、同時訂正を再読取した話者と分類"
-    // observation_boundary = "public-boundary"
-    // scope = "live keyset pagination and compare-before-write text corrections"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task OlderTextPageStaysStableWhileReceivingAndCorrectionRejectsAnOldRow()
-    {
-        await BeginPreviewAsync(); await _capture.ConfirmProcessAsync();
-        var play = Play;
-        var state = await play.GetStateAsync("game");
-        foreach (var text in new[] { "一", "ニ", "三", "四" }) _host.Emit(Body, text);
-        await _capture.FlushPendingAsync();
-        var first = await play.GetItemsAsync("game", state.Target, limit: 2);
-        Assert.Equal(new[] { "三", "四" }, first.Items.Select(x => x.Text));
-        _host.Emit(Body, "五"); await _capture.FlushPendingAsync();
-        var older = await play.GetItemsAsync("game", state.Target, limit: 2, before: first.NextBefore);
-        Assert.Equal(new[] { "一", "ニ" }, older.Items.Select(x => x.Text));
-        Assert.False(older.HasMore);
-        var loaded = await play.GetItemsAsync("game", state.Target, limit: 2, from: older.Items[0].StartPosition);
-        Assert.Equal(new[] { "一", "ニ", "三", "四", "五" }, loaded.Items.Select(x => x.Text));
-        var edit = older.Items[0];
-        await play.SetSpeakerAsync("game", state.Target, edit, "真夜");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.SetSpeakerAsync("game", state.Target, edit, "古い入力"));
-        var current = (await play.GetItemsAsync("game", state.Target, limit: 2, before: first.NextBefore)).Items[0];
-        Assert.Equal("真夜", current.Speaker);
-        var dialogue = Assert.Single(await play.GetLabelsAsync("game", state.Target), x => x.Kind == CaptureKind.Dialogue);
-        await Assert.ThrowsAsync<ArgumentException>(() => play.CorrectTextAsync("game", state.Target, current,
-            changeLabel: true, labelId: long.MaxValue, changeSpeaker: true, speaker: "反映されない話者"));
-        Assert.Equal(current, await play.GetItemAtAsync("game", state.Target, current.StartPosition));
-        await play.CorrectTextAsync("game", state.Target, current,
-            changeLabel: true, labelId: dialogue.Id, changeSpeaker: true, speaker: "灯里");
-        var corrected = (await play.GetItemsAsync("game", state.Target, limit: 2, before: first.NextBefore)).Items[0];
-        Assert.Equal(("灯里", CaptureKind.Dialogue), (corrected.Speaker, corrected.Kind));
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "区間で本文を絞り、観測出現の位置を開いたり切ったりしても、手動場面の有向接続は観測経路に混ざらない"
-    // oracle = { type = "contract", ref = "WithMate Session Graph play-recording-web / play-web-screenshot-result-and-flow-navigation; README.md: シナリオ抽出（フローチャートと場面フロー）" }
-    // fault = "区間の所有を無視する、出現内の指定位置を本文先頭へずらす、古い場面でPCの編集を上書きする、または手動辺を観測辺に混ぜる"
-    // observable = "区間本文と範囲外拒否、観測cut位置、PC編集後のWeb更新拒否、現在の手動辺と観測辺"
-    // observation_boundary = "public-boundary"
-    // scope = "navigation, observed occurrence cut, and separately authored scene connection"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task RangeAndOccurrenceNavigationKeepAuthoredConnectionsOutOfObservedFlow()
-    {
-        await BeginPreviewAsync(); await _capture.ConfirmProcessAsync();
-        var play = Play;
-        var state = await play.GetStateAsync("game");
-        _host.Emit(Body, "はじめ"); _host.Emit(Body, "後半から分岐");
-        await _capture.FlushPendingAsync();
-        var texts = (await play.GetItemsAsync("game", state.Target)).Items;
-        var second = texts[1];
-        var selection = await play.SelectRangeAsync("game", state.Target, second, second);
-        var range = await play.SaveRangeAsync("game", state.Target, selection, "分岐", []);
-        state = await play.GetStateAsync("game");
-        Assert.Equal(second, Assert.Single((await play.GetItemsAsync("game", state.Target, rangeId: range)).Items));
-        await _store.UpsertAsync(new("other", "other", "other.exe", null, null, null, GameCardStatus.Unknown));
-        var theirProfile = await _store.GetOrCreateCaptureProfileAsync("other");
-        var theirSession = await _store.BeginCaptureSessionAsync(theirProfile.Id);
-        await _store.AppendCaptureAsync(theirSession, new(1, DateTimeOffset.UtcNow, Body, "他の本文", CaptureRole.Body), new());
-        var theirRange = await _store.SaveCaptureRangeAsync(theirProfile.Id, "他の区間", new(theirSession, 1, 0), new(theirSession, 1, 4));
-        await Assert.ThrowsAsync<ArgumentException>(() => play.GetItemsAsync("game", state.Target, rangeId: theirRange));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.GetItemAtAsync("game", state.Target, new(theirSession, 1, 0)));
-
-        var middle = second.StartPosition with { Offset = second.Start + 2 };
-        Assert.Equal(second, await play.GetItemAtAsync("game", state.Target, middle));
-        await play.CutPathAsync("game", state.Target, middle);
-        state = await play.GetStateAsync("game");
-        Assert.Contains(middle, (await _store.GetScenarioFlowOverridesAsync(state.Target.ProfileId)).Cuts);
-        var observed = (await play.GetObservedFlowAsync("game", state.Target)).Graph;
-        var firstScene = await play.CreateSceneAsync("game", state.Target, new("開始", null, null, 0, 0, [], []));
-        state = await play.GetStateAsync("game");
-        var lastScene = await play.CreateSceneAsync("game", state.Target, new("分岐", null, null, 0, 0, [range], []));
-        state = await play.GetStateAsync("game");
-        var flow = await play.GetSceneFlowAsync("game", state.Target);
-        var from = Assert.Single(flow.Scenes, x => x.Id == firstScene);
-        var to = Assert.Single(flow.Scenes, x => x.Id == lastScene);
-        await _store.UpdateScenarioSceneAsync(state.Target.ProfileId, firstScene, from.Definition with { Title = "PCの開始" });
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.UpdateSceneAsync("game", state.Target, from, from.Definition with { Title = "旧表示" }));
-        flow = await play.GetSceneFlowAsync("game", state.Target);
-        from = Assert.Single(flow.Scenes, x => x.Id == firstScene);
-        await play.SetSceneConnectionAsync("game", state.Target, from, to, connected: true);
-        state = await play.GetStateAsync("game");
-        flow = await play.GetSceneFlowAsync("game", state.Target);
-        Assert.Equal("PCの開始", from.Definition.Title);
-        Assert.Equal(new ScenarioSceneConnection(firstScene, lastScene), Assert.Single(flow.Connections));
-        Assert.Equal(range, Assert.Single(to.Definition.RangeIds));
-        var after = (await play.GetObservedFlowAsync("game", state.Target)).Graph;
-        Assert.Equal(observed.Edges.Select(x => (x.FromBlockId, x.ToBlockId)), after.Edges.Select(x => (x.FromBlockId, x.ToBlockId)));
     }
 
     // @test-value v2
@@ -579,7 +295,7 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         var pending = _screenshots.CaptureAsync();
         await _capture.FlushPendingAsync();
         await _capture.FinishAsync();
-        await _store.DeleteCaptureEventsAsync(target.CaptureGameId, [target.Event]);
+        await _store.RemoveEventForTestAsync(target.Event);
         frame.SetResult(FakePlatform.Frame);
         await pending.WaitAsync(TimeSpan.FromSeconds(5));
         var snapshot = _screenshots.Snapshot;
@@ -794,7 +510,7 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         await _capture.FinishAsync();
         var image = Assert.Single(await _store.GetEventScreenshotsAsync(target.CaptureGameId, target.Event));
         Assert.True(File.Exists(image.FilePath));
-        Assert.Single(await _store.GetGameCaptureItemsAsync(target.CaptureGameId));
+        Assert.Single(await _store.ReadRecordForTestAsync(target.CaptureGameId));
         Assert.Equal(1, _screenshots.Snapshot.SavedCount);
     }
 
@@ -848,11 +564,6 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         public Task<IReadOnlyList<ScenarioScreenshot>> GetEventScreenshotsAsync(long game, CaptureEventKey key) => inner.GetEventScreenshotsAsync(game, key);
         public Task<byte[]> ReadEventScreenshotPngAsync(long game, CaptureEventKey key, string imageId) => inner.ReadEventScreenshotPngAsync(game, key, imageId);
         public Task<IReadOnlyList<ScenarioScreenshotEventMetadata>> GetEventScreenshotMetadataAsync(long game, IReadOnlyCollection<CaptureEventKey> keys, CancellationToken cancellationToken = default) => inner.GetEventScreenshotMetadataAsync(game, keys, cancellationToken);
-        public Task<IReadOnlyDictionary<CaptureEventKey, int>> GetScreenshotCountsAsync(long game, IReadOnlyCollection<CaptureEventKey> keys) => inner.GetScreenshotCountsAsync(game, keys);
-        public Task<ScreenshotCleanupResult> CleanupUnreferencedScreenshotsAsync() => inner.CleanupUnreferencedScreenshotsAsync();
-        public Task<ScreenshotCleanupResult> DeleteEventScreenshotAsync(long captureGameId, CaptureEventKey key, ScenarioScreenshotReference attachment) =>
-            inner.DeleteEventScreenshotAsync(captureGameId, key, attachment);
-        public Task ExportScenarioArchiveAsync(long game, ScenarioArchiveSelection selection, string output, ScenarioMaterialAccessLevel accessLevel, CancellationToken cancellationToken = default) => inner.ExportScenarioArchiveAsync(game, selection, output, accessLevel, cancellationToken);
     }
 
     private sealed class FakeHost : ILunaCaptureHost
@@ -961,36 +672,9 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         Assert.Single(await _store.GetEventScreenshotsAsync(before.CaptureGameId, before.Event));
         Assert.Single(await _store.GetEventScreenshotsAsync(after.CaptureGameId, after.Event));
         Assert.Equal(new[] { "停止前", "再開後" }, (await _store.GetCaptureItemsAsync(before.Event.SessionId, 0)).Select(x => x.Text));
-        Assert.Contains(new CapturePosition(after.Event.SessionId, after.Event.Sequence, 0), (await _store.GetScenarioFlowOverridesAsync(after.CaptureGameId)).Cuts);
+        Assert.True(await _store.HasGapBetweenForTestAsync(before.Event, after.Event));
         Assert.True(_capture.Snapshot.Profile!.Enabled);
         Assert.False(_capture.Snapshot.Paused);
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "プレイ中の経路区切りは名前・空本文・重複Sequenceで消費されず次の保存成功本文の直前に永続化し、本文と撮影の記録は続く"
-    // oracle = { type = "contract", ref = "https://github.com/natumekazuki/GameLauncherWithGit/issues/34" }
-    // fault = "名前・空本文・inserted=falseへcutを消費するか区切り操作を記録停止として扱う"
-    // observable = "保存されたcut位置、全本文と後続画像、記録中状態"
-    // observation_boundary = "public-boundary"
-    // scope = "live path break writer boundary"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task LiveBreakWaitsForAnActualBodyAndKeepsRecording()
-    {
-        await BeginPreviewAsync(); await _capture.ConfirmProcessAsync();
-        _host.Emit(Body, "A"); await _capture.FlushPendingAsync();
-        _capture.BreakPath();
-        var session = _capture.Snapshot.SessionId!.Value;
-        await _store.AppendCaptureAsync(session, new(4, DateTimeOffset.UtcNow, Body, "既存の重複Sequence", CaptureRole.Body), new());
-        _host.Emit(Name, "名前"); _host.Emit(Body, ""); _host.Emit(Body, "重複なので保存しない"); _host.Emit(Body, "B"); _host.Emit(Body, "C");
-        await _screenshots.CaptureAsync(); await _capture.FlushPendingAsync();
-        var snapshot = _capture.Snapshot;
-        Assert.True(snapshot.Recording);
-        Assert.Equal(new[] { "A", "既存の重複Sequence", "B", "C" }, (await _store.GetCaptureItemsAsync(snapshot.SessionId!.Value, 0)).Select(x => x.Text));
-        Assert.Equal(new long[] { 1, 5 }, (await _store.GetScenarioFlowOverridesAsync(snapshot.Profile!.Id)).Cuts.Select(x => x.Sequence));
-        Assert.Single(await _store.GetEventScreenshotsAsync(snapshot.Profile.Id, new(snapshot.SessionId.Value, 6)));
     }
 
     private sealed class FakeSettings : IAppSettingsService

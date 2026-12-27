@@ -113,7 +113,7 @@ public sealed class ScenarioWorkArchiveTests : IAsyncDisposable
         await _store.AppendCaptureAsync(session, new(1, DateTimeOffset.UtcNow, Source, "PRIVATE-unclassified", CaptureRole.Body), rules);
         var item = Assert.Single(await _store.GetCaptureItemsAsync(session));
         Assert.Null(item.Kind);
-        await _store.CorrectCaptureItemAsync(work, item, false, null, true, "PRIVATE-corrected-name");
+        await _store.CorrectCaptureSpeakerAsync(work, item, "PRIVATE-corrected-name");
         var first = await _store.ExportWorkArchivesAsync(work, _database.DirectoryPath, ScenarioWorkArchiveFormat.CloudStructure);
         using var cloud = ZipFile.OpenRead(first.CloudStructure!);
         var attributed = Assert.Single(await RowsAsync(cloud, "occurrences.jsonl"));
@@ -139,8 +139,7 @@ public sealed class ScenarioWorkArchiveTests : IAsyncDisposable
         var items = await _store.GetCaptureItemsAsync(session);
         var removed = Assert.Single(items, row => row.Text.Contains("PRIVATE-remove"));
         var kept = Assert.Single(items, row => row.Text.Contains("PRIVATE-keep"));
-        await _store.DeleteCaptureOccurrenceAsync(work, await _store.GetCaptureOccurrenceDeletionTargetAsync(work,
-            new(removed.Id, removed.StartPosition, removed.EndPosition)));
+        await _store.SeedLegacyExclusionForTestAsync(removed);
         var result = await _store.ExportWorkArchivesAsync(work, _database.DirectoryPath, ScenarioWorkArchiveFormat.LocalOnlyFull);
         using var local = ZipFile.OpenRead(result.LocalOnlyFull!);
         var original = Assert.Single(await RowsAsync(local, "originals.jsonl"));
@@ -148,6 +147,23 @@ public sealed class ScenarioWorkArchiveTests : IAsyncDisposable
         var start = kept.Start - original.GetProperty("offsetUtf16").GetInt32();
         Assert.Equal(kept.Text, fragment.Substring(start, kept.Length));
         Assert.DoesNotContain("PRIVATE-remove", fragment);
+    }
+
+    [Fact]
+    public async Task AFailedFullExportDoesNotPublishHalfOfThePairAndDoesNotBlockStructureAlone()
+    {
+        var work = await CreateWorkAsync("fixture");
+        var session = await CaptureAsync(work, ["合成の本文"]);
+        var image = await _store.SaveScreenshotAsync(new(work, new(session, 1)),
+            new(1, 1, new string('a', 64), Png), DateTimeOffset.UtcNow);
+        File.Delete(image.FilePath);
+        await Assert.ThrowsAsync<FileNotFoundException>(() => _store.ExportWorkArchivesAsync(work,
+            _database.DirectoryPath, ScenarioWorkArchiveFormat.Both));
+        Assert.Empty(Directory.GetFiles(_database.DirectoryPath, "*.zip*"));
+
+        var output = await _store.ExportWorkArchivesAsync(work, _database.DirectoryPath, ScenarioWorkArchiveFormat.CloudStructure);
+        using var archive = ZipFile.OpenRead(output.CloudStructure!);
+        Assert.Equal(1, Assert.Single(await RowsAsync(archive, "occurrences.jsonl")).GetProperty("imageCount").GetInt32());
     }
 
     private async Task<long> CreateWorkAsync(string id)

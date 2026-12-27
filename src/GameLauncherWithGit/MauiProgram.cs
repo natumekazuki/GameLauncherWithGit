@@ -52,8 +52,6 @@ public static class MauiProgram
 		});
 		builder.Services.AddSingleton<IScenarioCaptureStore>(serviceProvider => serviceProvider.GetRequiredService<SqliteGameLibraryStore>());
 		builder.Services.AddSingleton<IScenarioHistoryStore>(serviceProvider => serviceProvider.GetRequiredService<SqliteGameLibraryStore>());
-		builder.Services.AddSingleton<IScenarioMaterialReader>(serviceProvider => serviceProvider.GetRequiredService<SqliteGameLibraryStore>());
-		builder.Services.AddSingleton<IScenarioSceneFlowStore>(serviceProvider => serviceProvider.GetRequiredService<SqliteGameLibraryStore>());
 #if WINDOWS
 		builder.Services.AddSingleton(serviceProvider => GameLauncherWithGit.Infrastructure.PlayRecordingWeb.PlayRecordingWebContent.WithService(
 			typeof(GameLauncherWithGit.Components.PlayRecording.PlayRecordingPanel), serviceProvider.GetRequiredService<PlayRecordingOperations>()));

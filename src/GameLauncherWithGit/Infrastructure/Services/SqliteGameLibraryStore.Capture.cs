@@ -66,14 +66,6 @@ public sealed partial class SqliteGameLibraryStore
                 EndUtf16 INTEGER NOT NULL CHECK(EndUtf16 > StartUtf16),
                 PRIMARY KEY(SessionId, ReceiveSequence, StartUtf16),
                 FOREIGN KEY(SessionId, ReceiveSequence) REFERENCES CaptureEvents(SessionId, ReceiveSequence) ON DELETE CASCADE);
-            CREATE TABLE IF NOT EXISTS CaptureRanges (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                CaptureGameId INTEGER NOT NULL REFERENCES CaptureGames(Id),
-                StartSessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id), StartSequence INTEGER NOT NULL, StartOffset INTEGER NOT NULL,
-                EndSessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id), EndSequence INTEGER NOT NULL, EndOffset INTEGER NOT NULL);
-            CREATE INDEX IF NOT EXISTS IX_CaptureRanges_Game ON CaptureRanges(CaptureGameId,Id);
-            CREATE TABLE IF NOT EXISTS CaptureRangeNames (
-                RangeId INTEGER PRIMARY KEY REFERENCES CaptureRanges(Id) ON DELETE CASCADE, Name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS CaptureImages (
                 Id TEXT PRIMARY KEY, PixelHash TEXT NOT NULL UNIQUE,
                 Width INTEGER NOT NULL, Height INTEGER NOT NULL);
@@ -83,6 +75,10 @@ public sealed partial class SqliteGameLibraryStore
                 PRIMARY KEY(SessionId,ReceiveSequence,ImageId),
                 FOREIGN KEY(SessionId,ReceiveSequence) REFERENCES CaptureEvents(SessionId,ReceiveSequence) ON DELETE CASCADE);
             CREATE INDEX IF NOT EXISTS IX_CaptureEventImages_Image ON CaptureEventImages(ImageId);
+            CREATE TABLE IF NOT EXISTS CaptureDiscontinuities (
+                SessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id),
+                ReceiveSequence INTEGER NOT NULL,
+                PRIMARY KEY(SessionId,ReceiveSequence));
             CREATE TABLE IF NOT EXISTS CaptureBookmarks (
                 SessionId INTEGER NOT NULL,
                 ReceiveSequence INTEGER NOT NULL,
@@ -91,9 +87,7 @@ public sealed partial class SqliteGameLibraryStore
                 FOREIGN KEY(SessionId,ReceiveSequence) REFERENCES CaptureEvents(SessionId,ReceiveSequence) ON DELETE CASCADE);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
-        await EnsureScenarioSceneFlowSchemaAsync(connection, cancellationToken);
         await EnsureScenarioMatchingSchemaAsync(connection, cancellationToken);
-        await EnsureScenarioFlowSchemaAsync(connection, cancellationToken);
     }
 
     private static SqliteCommand CaptureCommand(SqliteConnection connection, SqliteTransaction? transaction,
@@ -261,16 +255,13 @@ public sealed partial class SqliteGameLibraryStore
     }
 
     private static async Task InsertCaptureItemsAsync(SqliteConnection connection, SqliteTransaction transaction,
-        long sessionId, CaptureReceived received, CaptureRules rules, IReadOnlyList<CaptureLabel> labels,
-        IReadOnlyList<DeletedCaptureSpan>? deleted = null)
+        long sessionId, CaptureReceived received, CaptureRules rules, IReadOnlyList<CaptureLabel> labels)
     {
         if (received.Role == CaptureRole.Name || received.Text.Length == 0) return;
         ValidateCaptureLabel(labels, received.LabelId);
         var sourceLabel = labels.FirstOrDefault(x => x.Id == received.LabelId);
         var segments = ScenarioTextProcessor.Split(received.Text, rules, sourceLabel?.Kind);
-        // Fresh appends bypass exclusions; only historical rebuilds can have suppressed source positions.
-        var retained = deleted is { Count: > 0 } ? ExcludeDeletedCaptureSegments(segments, deleted) : segments;
-        foreach (var segment in retained)
+        foreach (var segment in segments)
         {
             var labelId = received.LabelId ?? labels.FirstOrDefault(x => x.Kind == segment.Kind)?.Id;
             await using var command = CaptureCommand(connection, transaction, """
@@ -282,7 +273,7 @@ public sealed partial class SqliteGameLibraryStore
         }
     }
 
-    public async Task<bool> AppendCaptureAsync(long sessionId, CaptureReceived received, CaptureRules rules, bool startNewPath = false)
+    public async Task<bool> AppendCaptureAsync(long sessionId, CaptureReceived received, CaptureRules rules)
     {
         Interlocked.Increment(ref _captureWritesPending);
         try
@@ -309,13 +300,41 @@ public sealed partial class SqliteGameLibraryStore
                 ("$time", received.ReceivedAt.ToUniversalTime().ToString("O")), ("$role", (int)received.Role), ("$text", received.Text));
             var inserted = await addEvent.ExecuteNonQueryAsync() == 1;
             if (inserted) await InsertCaptureItemsAsync(connection, transaction, sessionId, received, rules, labels);
-            if (inserted && startNewPath)
-                await InsertScenarioFlowCutAsync(connection, transaction, owner, new(sessionId, received.Sequence, 0));
             await transaction.CommitAsync();
             if (inserted) ScheduleScenarioMatching(owner);
             return inserted;
         }
         finally { Interlocked.Decrement(ref _captureWritesPending); }
+    }
+
+    public async Task RecordCaptureDiscontinuitiesAsync(IReadOnlyCollection<CaptureEventKey> gaps)
+    {
+        await EnsureInitializedAsync(default);
+        await using var connection = await OpenConnectionAsync(default);
+        await using var transaction = connection.BeginTransaction();
+        var changed = new HashSet<long>();
+        foreach (var session in gaps.GroupBy(gap => gap.SessionId))
+        {
+            var owner = await CaptureOwnerAsync(connection, transaction, session.Key);
+            foreach (var gap in session)
+            {
+                // The lost position may have no event, and replayed samples can reach the writer out of order.
+                await using var insert = CaptureCommand(connection, transaction, """
+                    INSERT INTO CaptureDiscontinuities(SessionId,ReceiveSequence) VALUES($session,$sequence)
+                    ON CONFLICT DO NOTHING;
+                    """, ("$session", session.Key), ("$sequence", gap.Sequence));
+                if (await insert.ExecuteNonQueryAsync() == 0) continue;
+                changed.Add(owner);
+                await using var invalidate = CaptureCommand(connection, transaction, """
+                    UPDATE ScenarioMaterialState SET Revision=Revision+1,
+                        Dirty=CASE WHEN ($session,$sequence)<=(CursorSession,CursorSequence) THEN 1 ELSE Dirty END
+                    WHERE CaptureGameId=$game
+                    """, ("$session", session.Key), ("$sequence", gap.Sequence), ("$game", owner));
+                await invalidate.ExecuteNonQueryAsync();
+            }
+        }
+        await transaction.CommitAsync();
+        foreach (var owner in changed) ScheduleScenarioMatching(owner);
     }
 
     private const string CaptureItemColumns = """
@@ -336,26 +355,6 @@ public sealed partial class SqliteGameLibraryStore
         r.IsDBNull(9) ? null : (CaptureKind)r.GetInt32(9), r.IsDBNull(10) ? null : r.GetString(10),
         r.GetBoolean(11), r.GetBoolean(12), r.GetBoolean(13));
 
-    public async Task<CaptureTextItem?> FindCaptureItemAsync(long profileId, long itemId)
-    {
-        await EnsureInitializedAsync(default);
-        await using var connection = await OpenConnectionAsync(default);
-        return await FindCaptureItemAsync(connection, null, profileId, itemId);
-    }
-
-    public async Task<CaptureTextItem?> FindCaptureItemAtAsync(long profileId, CapturePosition position)
-    {
-        await EnsureInitializedAsync(default);
-        await using var connection = await OpenConnectionAsync(default);
-        await using var command = CaptureCommand(connection, null, CaptureItemQuery + """
-             JOIN CaptureSessions s ON s.Id=i.SessionId WHERE s.CaptureGameId=$game
-             AND i.SessionId=$session AND i.ReceiveSequence=$sequence AND i.StartUtf16<=$offset
-             AND i.StartUtf16+i.LengthUtf16>$offset
-            """, ("$game", profileId), ("$session", position.SessionId), ("$sequence", position.Sequence), ("$offset", position.Offset));
-        await using var reader = await command.ExecuteReaderAsync();
-        return await reader.ReadAsync() ? ReadCaptureItem(reader) : null;
-    }
-
     private static async Task<CaptureTextItem?> FindCaptureItemAsync(SqliteConnection connection, SqliteTransaction? transaction,
         long profileId, long itemId)
     {
@@ -366,30 +365,18 @@ public sealed partial class SqliteGameLibraryStore
         return await reader.ReadAsync() ? ReadCaptureItem(reader) : null;
     }
 
-    public async Task CorrectCaptureItemAsync(long profileId, CaptureTextItem expected, bool changeLabel, long? labelId,
-        bool changeSpeaker, string? speaker)
+    public async Task CorrectCaptureSpeakerAsync(long recordId, CaptureTextItem expected, string? speaker)
     {
-        if (!changeLabel && !changeSpeaker) return;
-        if (changeSpeaker)
-        {
-            speaker = string.IsNullOrWhiteSpace(speaker) ? null : speaker.Trim();
-            if (speaker?.IndexOfAny(['\r', '\n']) >= 0) throw new ArgumentException("話者名は1行で入力してください。");
-        }
+        speaker = string.IsNullOrWhiteSpace(speaker) ? null : speaker.Trim();
+        if (speaker?.IndexOfAny(['\r', '\n']) >= 0) throw new ArgumentException("話者名は1行で入力してください。");
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
         await using var transaction = connection.BeginTransaction();
-        if (await FindCaptureItemAsync(connection, transaction, profileId, expected.Id) != expected)
+        if (await FindCaptureItemAsync(connection, transaction, recordId, expected.Id) != expected)
             throw new InvalidOperationException("本文が更新されました。読み込み直してから訂正してください。");
-        if (changeLabel) ValidateCaptureLabel(await ReadCaptureLabelsAsync(connection, transaction, profileId), labelId);
         await using var command = CaptureCommand(connection, transaction, """
-            UPDATE CaptureItems SET
-                HasManualLabel=CASE WHEN $changeLabel THEN 1 ELSE HasManualLabel END,
-                ManualLabelId=CASE WHEN $changeLabel THEN $label ELSE ManualLabelId END,
-                HasManualSpeaker=CASE WHEN $changeSpeaker THEN 1 ELSE HasManualSpeaker END,
-                ManualSpeakerText=CASE WHEN $changeSpeaker THEN $speaker ELSE ManualSpeakerText END
-            WHERE Id=$id
-            """, ("$changeLabel", changeLabel), ("$label", labelId), ("$changeSpeaker", changeSpeaker),
-            ("$speaker", speaker), ("$id", expected.Id));
+            UPDATE CaptureItems SET HasManualSpeaker=1,ManualSpeakerText=$speaker WHERE Id=$id
+            """, ("$speaker", speaker), ("$id", expected.Id));
         await command.ExecuteNonQueryAsync();
         await transaction.CommitAsync();
     }
@@ -412,171 +399,32 @@ public sealed partial class SqliteGameLibraryStore
         return result;
     }
 
-    public async Task SetCaptureLabelsAsync(long sessionId, IReadOnlyCollection<long> itemIds, long? labelId)
-    {
-        await EnsureInitializedAsync(default);
-        await using var connection = await OpenConnectionAsync(default);
-        await using var transaction = connection.BeginTransaction();
-        ValidateCaptureLabel(await ReadCaptureLabelsAsync(connection, transaction,
-            await CaptureOwnerAsync(connection, transaction, sessionId)), labelId);
-        foreach (var id in itemIds.Distinct())
-        {
-            await using var command = CaptureCommand(connection, transaction,
-                "UPDATE CaptureItems SET HasManualLabel=1,ManualLabelId=$label WHERE Id=$id AND SessionId=$session",
-                ("$id", id), ("$session", sessionId), ("$label", labelId));
-            if (await command.ExecuteNonQueryAsync() != 1) throw new InvalidOperationException("修正対象が見つかりません。");
-        }
-        await transaction.CommitAsync();
-    }
-
-    public async Task SetCaptureSpeakerAsync(long sessionId, long itemId, string? speaker)
-    {
-        speaker = string.IsNullOrWhiteSpace(speaker) ? null : speaker.Trim();
-        if (speaker?.IndexOfAny(['\r', '\n']) >= 0) throw new ArgumentException("話者名は1行で入力してください。");
-        await EnsureInitializedAsync(default);
-        await using var connection = await OpenConnectionAsync(default);
-        await using var command = CaptureCommand(connection, null,
-            "UPDATE CaptureItems SET HasManualSpeaker=1,ManualSpeakerText=$speaker WHERE Id=$id AND SessionId=$session",
-            ("$id", itemId), ("$session", sessionId), ("$speaker", speaker));
-        if (await command.ExecuteNonQueryAsync() != 1) throw new InvalidOperationException("修正対象が見つかりません。");
-    }
-
-    public async Task SplitCaptureEventAsync(long sessionId, long sequence, IReadOnlyList<int> boundaries, IReadOnlyList<CaptureManualPart>? parts = null)
-    {
-        await EnsureInitializedAsync(default);
-        await using var connection = await OpenConnectionAsync(default);
-        await using var transaction = connection.BeginTransaction();
-        await using var find = CaptureCommand(connection, transaction,
-            "SELECT RawText FROM CaptureEvents WHERE SessionId=$session AND ReceiveSequence=$sequence AND InputRole<>2",
-            ("$session", sessionId), ("$sequence", sequence));
-        var raw = await find.ExecuteScalarAsync() as string ?? throw new InvalidOperationException("本文原文が見つかりません。");
-        ScenarioTextProcessor.ValidateBoundaries(raw, boundaries);
-        var deleted = await ReadDeletedCaptureSpansAsync(connection, transaction, sessionId, sequence);
-        if (parts is not null)
-        {
-            if (parts.Count != boundaries.Count + 1) throw new ArgumentException("分割数が一致しません。");
-            var labels = await ReadCaptureLabelsAsync(connection, transaction, await CaptureOwnerAsync(connection, transaction, sessionId));
-            foreach (var part in parts)
-            {
-                ValidateCaptureLabel(labels, part.LabelId);
-                if (part.Speaker?.IndexOfAny(['\r', '\n']) >= 0) throw new ArgumentException("話者名は1行で入力してください。");
-            }
-        }
-        await using var clear = CaptureCommand(connection, transaction,
-            "DELETE FROM CaptureItems WHERE SessionId=$session AND ReceiveSequence=$sequence",
-            ("$session", sessionId), ("$sequence", sequence));
-        await clear.ExecuteNonQueryAsync();
-        var start = 0;
-        var index = 0;
-        foreach (var end in boundaries.Append(raw.Length))
-        {
-            // Manual metadata belongs to the requested part even if a deletion leaves multiple visible slices.
-            foreach (var slice in RetainedCaptureSlices(start, end, deleted))
-            {
-                await using var add = CaptureCommand(connection, transaction, """
-                    INSERT INTO CaptureItems(SessionId,ReceiveSequence,StartUtf16,LengthUtf16,HasManualLabel,ManualLabelId,HasManualSpeaker,ManualSpeakerText)
-                    VALUES($session,$sequence,$start,$length,$manual,$label,$manual,$speaker)
-                    """, ("$session", sessionId), ("$sequence", sequence), ("$start", slice.Start), ("$length", slice.Length),
-                    ("$manual", parts is not null), ("$label", parts?[index].LabelId), ("$speaker", parts?[index].Speaker));
-                await add.ExecuteNonQueryAsync();
-            }
-            start = end;
-            index++;
-        }
-        await using var mark = CaptureCommand(connection, transaction,
-            "UPDATE CaptureEvents SET HasManualBoundaries=1 WHERE SessionId=$session AND ReceiveSequence=$sequence",
-            ("$session", sessionId), ("$sequence", sequence));
-        await mark.ExecuteNonQueryAsync();
-        await transaction.CommitAsync();
-    }
-
-    public async Task ReapplyCaptureRulesAsync(long sessionId, IReadOnlyCollection<long> itemIds, CaptureRules rules)
-    {
-        var all = await GetCaptureItemsAsync(sessionId, 0);
-        var selected = itemIds.ToHashSet();
-        var changed = new HashSet<long>();
-        await using var connection = await OpenConnectionAsync(default);
-        await using var transaction = connection.BeginTransaction();
-        var labels = await ReadCaptureLabelsAsync(connection, transaction, await CaptureOwnerAsync(connection, transaction, sessionId));
-        foreach (var group in all.GroupBy(x => x.Sequence))
-        {
-            var target = group.Where(x => selected.Contains(x.Id)).ToArray();
-            if (target.Length == 0) continue;
-            await using var sourceQuery = CaptureCommand(connection, transaction, """
-                SELECT s.ProcessId,s.Address,s.Context,s.Context2,s.HookCode,s.HookName
-                FROM CaptureEvents e JOIN CaptureSources s ON s.Id=e.SourceId
-                WHERE e.SessionId=$session AND e.ReceiveSequence=$sequence
-                """, ("$session", sessionId), ("$sequence", group.Key));
-            CaptureSource source;
-            await using (var reader = await sourceQuery.ExecuteReaderAsync())
-            {
-                if (!await reader.ReadAsync()) continue;
-                source = new((uint)reader.GetInt64(0), ulong.Parse(reader.GetString(1), NumberStyles.HexNumber),
-                    ulong.Parse(reader.GetString(2), NumberStyles.HexNumber), ulong.Parse(reader.GetString(3), NumberStyles.HexNumber),
-                    reader.GetString(4), reader.GetString(5));
-            }
-            var matches = rules.Selections.Where(x => x.Matches(source)).ToArray();
-            var sourceLabel = matches.Length == 1 ? matches[0].LabelId : null;
-            ValidateCaptureLabel(labels, sourceLabel);
-            if (target.Length == group.Count() && !group.Any(x => x.ManualBoundaries || x.ManualLabel || x.ManualSpeaker))
-            {
-                var deleted = await ReadDeletedCaptureSpansAsync(connection, transaction, sessionId, group.Key);
-                await using var clear = CaptureCommand(connection, transaction,
-                    "DELETE FROM CaptureItems WHERE SessionId=$session AND ReceiveSequence=$sequence",
-                    ("$session", sessionId), ("$sequence", group.Key));
-                await clear.ExecuteNonQueryAsync();
-                await InsertCaptureItemsAsync(connection, transaction, sessionId,
-                    new(group.Key, target[0].ReceivedAt, source, target[0].RawText, CaptureRole.Body, sourceLabel), rules, labels, deleted);
-                await using var ids = CaptureCommand(connection, transaction,
-                    "SELECT Id FROM CaptureItems WHERE SessionId=$session AND ReceiveSequence=$sequence",
-                    ("$session", sessionId), ("$sequence", group.Key));
-                await using var reader = await ids.ExecuteReaderAsync();
-                while (await reader.ReadAsync()) changed.Add(reader.GetInt64(0));
-            }
-            else foreach (var item in target)
-            {
-                var segments = ScenarioTextProcessor.Split(item.Text, rules with { SpeakerBeforeDialogue = false });
-                var label = sourceLabel ?? (segments.Count == 1 ? labels.FirstOrDefault(x => x.Kind == segments[0].Kind)?.Id : null);
-                await using var update = CaptureCommand(connection, transaction,
-                    "UPDATE CaptureItems SET AutoLabelId=$label WHERE Id=$id AND SessionId=$session",
-                    ("$label", label), ("$id", item.Id), ("$session", sessionId));
-                await update.ExecuteNonQueryAsync();
-                changed.Add(item.Id);
-            }
-        }
-        await transaction.CommitAsync();
-        var times = all.Where(x => selected.Contains(x.Id)).Select(x => x.ReceivedAt).ToArray();
-        if (times.Length > 0)
-        {
-            // 明示再適用では、選択した保存済み項目の確定待ちが終わっていなくても照合する。
-            var now = DateTimeOffset.UtcNow;
-            var closedAt = times.Max() + ScenarioTextProcessor.SpeakerResolutionDelay;
-            await ResolveCaptureSpeakersCoreAsync(sessionId, times.Min(), now > closedAt ? now : closedAt, changed);
-        }
-    }
-
-    public Task ResolveCaptureSpeakersAsync(long sessionId, DateTimeOffset since, DateTimeOffset now,
-        IReadOnlyCollection<long>? sequences = null) => ResolveCaptureSpeakersCoreAsync(sessionId, since, now, null, sequences?.ToHashSet());
-
-    /// <summary>同じ取得回の照合に必要な受信を読み込み、指定された範囲の自動話者だけを書き込む。</summary>
-    private async Task ResolveCaptureSpeakersCoreAsync(long sessionId, DateTimeOffset since,
-        DateTimeOffset now, IReadOnlySet<long>? selected, IReadOnlySet<long>? sequences = null)
+    public async Task ResolveCaptureSpeakersAsync(long sessionId, DateTimeOffset since,
+        DateTimeOffset now, IReadOnlyCollection<long>? sequences = null)
     {
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
         // 最も早い対象本文より照合窓一つ分前に名前、そのさらに一つ分前に競合する本文があり得る。
         var contextSince = (since - ScenarioTextProcessor.SpeakerResolutionDelay).ToUniversalTime().ToString("O");
         var events = new List<CaptureReceived>();
+        var gaps = new Dictionary<long, long>();
         await using (var query = CaptureCommand(connection, null, """
-            SELECT e.ReceiveSequence,e.ReceivedAt,e.RawText,e.InputRole,s.ProcessId,s.Address,s.Context,s.Context2,s.HookCode,s.HookName
+            SELECT e.ReceiveSequence,e.ReceivedAt,e.RawText,e.InputRole,s.ProcessId,s.Address,s.Context,s.Context2,s.HookCode,s.HookName,
+                COALESCE((SELECT MAX(g.ReceiveSequence) FROM CaptureDiscontinuities g
+                    WHERE g.SessionId=e.SessionId AND g.ReceiveSequence<=e.ReceiveSequence),0)
             FROM CaptureEvents e JOIN CaptureSources s ON s.Id=e.SourceId
             WHERE e.SessionId=$session AND e.ReceivedAt >= $since ORDER BY e.ReceiveSequence
             """, ("$session", sessionId), ("$since", contextSince)))
         await using (var reader = await query.ExecuteReaderAsync())
-            while (await reader.ReadAsync()) events.Add(new(reader.GetInt64(0), DateTimeOffset.Parse(reader.GetString(1)),
+            while (await reader.ReadAsync())
+            {
+                var sequence = reader.GetInt64(0);
+                gaps.Add(sequence, reader.GetInt64(10));
+                events.Add(new(sequence, DateTimeOffset.Parse(reader.GetString(1)),
                 new((uint)reader.GetInt64(4), ulong.Parse(reader.GetString(5), NumberStyles.HexNumber),
                     ulong.Parse(reader.GetString(6), NumberStyles.HexNumber), ulong.Parse(reader.GetString(7), NumberStyles.HexNumber),
                     reader.GetString(8), reader.GetString(9)), reader.GetString(2), (CaptureRole)reader.GetInt32(3)));
+            }
         var items = new List<CaptureTextItem>();
         await using (var query = CaptureCommand(connection, null, CaptureItemQuery +
             " WHERE i.SessionId=$session AND e.ReceivedAt >= $since ORDER BY i.ReceiveSequence,i.StartUtf16",
@@ -584,12 +432,15 @@ public sealed partial class SqliteGameLibraryStore
         await using (var reader = await query.ExecuteReaderAsync())
             while (await reader.ReadAsync()) items.Add(ReadCaptureItem(reader));
         await using var transaction = connection.BeginTransaction();
-        var pendingIds = sequences is null ? null : items.Where(x => sequences.Contains(x.Sequence)).Select(x => x.Id).ToHashSet();
+        var selected = sequences?.ToHashSet();
+        var pendingIds = selected is null ? null : items.Where(x => selected.Contains(x.Sequence)).Select(x => x.Id).ToHashSet();
         // 前後の原文を含めて比較し、確定待ちの終了した項目または明示選択された項目だけを書き込む。
-        foreach (var (id, speaker) in ScenarioTextProcessor.MatchSpeakers(events, items, now))
+        var itemsByGap = items.Where(x => gaps.ContainsKey(x.Sequence)).ToLookup(x => gaps[x.Sequence]);
+        foreach (var segment in events.GroupBy(x => gaps[x.Sequence]))
+        foreach (var (id, speaker) in ScenarioTextProcessor.MatchSpeakers(segment.ToArray(), itemsByGap[segment.Key].ToArray(), now))
         {
             // 照合のためだけに読み込んだ項目には書き込まない。
-            if (selected?.Contains(id) == false || pendingIds?.Contains(id) == false) continue;
+            if (pendingIds?.Contains(id) == false) continue;
             await using var update = CaptureCommand(connection, transaction,
                 "UPDATE CaptureItems SET AutoSpeakerText=$speaker WHERE Id=$id AND HasManualSpeaker=0", ("$id", id), ("$speaker", speaker));
             await update.ExecuteNonQueryAsync();

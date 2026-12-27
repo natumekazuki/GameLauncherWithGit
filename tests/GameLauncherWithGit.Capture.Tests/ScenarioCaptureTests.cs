@@ -26,70 +26,6 @@ public sealed class ScenarioCaptureTests : IDisposable
     private static CaptureReceived Receive(long sequence, string text, CaptureRole role = CaptureRole.Body, DateTimeOffset? time = null) =>
         new(sequence, time ?? DateTimeOffset.UtcNow, Source, text, role);
 
-    /// <summary>Readers can query the new body when notified; test reception and name-only input must not wake them.</summary>
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "正式本文の保存確定後だけ、対象付きの版が進む"
-    // oracle = { type = "contract", ref = "ScenarioCaptureService.LiveFeedCommitted" }
-    // fault = "テスト受信や名前入力で更新する、またはcommit前や別対象の版で通知する"
-    // observable = "通知時点での別SQLite接続の本文、通知された版と対象"
-    // observation_boundary = "public-boundary"
-    // scope = "capture writer and live feed"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task LiveFeedPublishesCommittedBodyForTheExactSession()
-    {
-        var (profile, _) = await StartAsync();
-        var host = new FakeHost();
-        await using var manager = new ScenarioCaptureService(_store, host, NullLogger<ScenarioCaptureService>.Instance);
-        var updates = new List<(ScenarioLiveFeedVersion Version, long VisibleRows)>();
-        manager.LiveFeedCommitted += _ => throw new InvalidOperationException("Test listener");
-        manager.LiveFeedCommitted += version =>
-        {
-            using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
-            connection.Open();
-            using var count = connection.CreateCommand();
-            count.CommandText = "SELECT COUNT(*) FROM CaptureItems WHERE SessionId=$session";
-            count.Parameters.AddWithValue("$session", version.SessionId);
-            updates.Add((version, (long)count.ExecuteScalar()!));
-        };
-        Assert.True(await manager.BeginGameAsync("game"));
-        await manager.SelectProcessAsync(Environment.ProcessId);
-        var body = Source with { ProcessId = (uint)Environment.ProcessId };
-        var name = body with { Context = body.Context + 1 };
-        await manager.SaveRulesAsync(new()
-        {
-            Selections = [new(body.HookCode, body.HookName, body.Context, body.Context2, CaptureRole.Body),
-                new(name.HookCode, name.HookName, name.Context, name.Context2, CaptureRole.Name)]
-        });
-        host.Emit(body, "「テスト本文」");
-        await manager.ConfirmProcessAsync();
-        host.Emit(name, "名前");
-        await manager.FlushPendingAsync();
-        Assert.Null(manager.LiveFeedVersion);
-        host.Emit(body, "「一」");
-        host.Emit(body, "「二」");
-        await manager.FlushPendingAsync();
-        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
-        {
-            await connection.OpenAsync();
-            await using var trigger = connection.CreateCommand();
-            trigger.CommandText = "CREATE TRIGGER reject_capture_test BEFORE INSERT ON CaptureEvents WHEN NEW.RawText='保存失敗' BEGIN SELECT RAISE(ABORT, 'test failure'); END;";
-            await trigger.ExecuteNonQueryAsync();
-        }
-        host.Emit(body, "保存失敗");
-        await manager.FlushPendingAsync();
-
-        var snapshot = manager.Snapshot;
-        Assert.Equal(1, snapshot.Lost);
-        Assert.Equal(new long[] { 1, 2 }, updates.Select(x => x.VisibleRows));
-        Assert.Equal(new long[] { 1, 2 }, updates.Select(x => x.Version.Revision));
-        Assert.All(updates, observation =>
-            Assert.True(observation.Version.Matches(profile.Id, snapshot.SessionId, snapshot.PlayScopeVersion)));
-        Assert.False(updates[0].Version.Matches(profile.Id, snapshot.SessionId, snapshot.PlayScopeVersion + 1));
-        Assert.Equal(updates[^1].Version, manager.LiveFeedVersion);
-    }
 
     // @test-value v2
     // kind = "invariant"
@@ -149,7 +85,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.All(previous, item => Assert.Null(item.Speaker));
         var saved = Assert.Single(rows, item => item.Sequence == 2);
         Assert.Equal((preview.Speaker, preview.Text, preview.Kind, raw), (saved.Speaker, saved.Text, saved.Kind, saved.RawText));
-        await _store.SetCaptureSpeakerAsync(session, saved.Id, null);
+        await _store.CorrectCaptureSpeakerAsync(profile.Id, saved, null);
         await _store.ResolveCaptureSpeakersAsync(session, time, time.AddSeconds(9));
         Assert.Null(Assert.Single(await _store.GetCaptureItemsAsync(session), item => item.Sequence == 2).Speaker);
     }
@@ -176,43 +112,6 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.All(items, x => Assert.Equal("「同文」", x.Text));
     }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "保存済みの分類名を保持し再適用は手動分類と話者と分割を維持する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#修正と再適用" }
-    // fault = "保存済みの独自分類名を固定名へ書き換える、または再適用で手動値や境界を置換する"
-    // observable = "再読込したitemのラベル名・話者・ID・本文とTXT"
-    // observation_boundary = "public-boundary"
-    // scope = "SQLite reclassification and TXT"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task ExistingClassificationAndReapplyPreserveManualEdits()
-    {
-        var (profile, session) = await StartAsync();
-        await _store.AppendCaptureAsync(session, Receive(1, "地の文「発言」"), new() { OutsideIsNarration = true });
-        var items = await _store.GetCaptureItemsAsync(session);
-        var dialogue = Assert.Single(items, x => x.Kind == CaptureKind.Dialogue);
-        var label = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Dialogue);
-        await _store.SetCaptureLabelsAsync(session, [dialogue.Id], label.Id);
-        await _store.SetCaptureSpeakerAsync(session, dialogue.Id, "美咲");
-        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE CaptureLabels SET Name='会話' WHERE Id=$id";
-            command.Parameters.AddWithValue("$id", label.Id);
-            await command.ExecuteNonQueryAsync();
-        }
-        await _store.ReapplyCaptureRulesAsync(session, items.Select(x => x.Id).ToArray(), new() { SplitDialogue = false });
-        var updated = await _store.GetCaptureItemsAsync(session);
-        var spoken = Assert.Single(updated, x => x.Id == dialogue.Id);
-        Assert.Equal("会話", spoken.LabelName);
-        Assert.Equal("美咲", spoken.Speaker);
-        Assert.Equal(items.Select(x => (x.Start, x.Length)), updated.Select(x => (x.Start, x.Length)));
-        Assert.Contains("[会話：美咲]", ScenarioTextProcessor.FormatTxt(updated));
-        Assert.Equal("地の文「発言」", string.Concat(updated.Select(x => x.Text)));
-    }
 
     // @test-value v2
     // kind = "invariant"
@@ -422,148 +321,8 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(new[] { null, expected }, (await _store.GetCaptureItemsAsync(session)).Select(x => x.Speaker));
     }
 
-    /// <summary>SQLite上の通常照合と選択再適用で取得回・プロセスをまたがず、手動話者と手動の未確定を保持することを確認する。</summary>
-    [Fact]
-    public async Task SpeakerResolutionAndReapplyRespectProcessSessionAndManualValues()
-    {
-        var (profile, session) = await StartAsync();
-        var laterSession = await _store.BeginCaptureSessionAsync(profile.Id);
-        await _store.UpsertAsync(new("other", "他の作品", "other.exe", null, null, null, GameCardStatus.Unknown));
-        var otherProfile = await _store.GetOrCreateCaptureProfileAsync("other");
-        var otherSession = await _store.BeginCaptureSessionAsync(otherProfile.Id);
-        var time = DateTimeOffset.UnixEpoch;
-        var rules = new CaptureRules();
-        await _store.AppendCaptureAsync(session, Receive(1, "前置き「発言」", time: time), rules);
-        await _store.AppendCaptureAsync(session, Receive(2, "別プロセス", CaptureRole.Name, time) with
-            { Source = Source with { ProcessId = Source.ProcessId + 1 } }, rules);
-        await _store.AppendCaptureAsync(laterSession, Receive(2, "別取得回", CaptureRole.Name, time), rules);
-        await _store.AppendCaptureAsync(otherSession, Receive(2, "別作品", CaptureRole.Name, time), rules);
-        var before = await _store.GetCaptureItemsAsync(session);
-        var dialogue = Assert.Single(before, x => x.Kind == CaptureKind.Dialogue);
-        await _store.ReapplyCaptureRulesAsync(session, [dialogue.Id], rules);
-        Assert.All(await _store.GetCaptureItemsAsync(session), x => Assert.Null(x.Speaker));
 
-        // 手動指定する本文と地の文にも、時刻上は対応し得る名前を用意する。
-        await _store.AppendCaptureAsync(session, Receive(3, "花", CaptureRole.Name, time.AddMilliseconds(20)), rules);
-        await _store.AppendCaptureAsync(session, Receive(10, " 花 ", CaptureRole.Name, time.AddMilliseconds(-20)), rules);
-        await _store.AppendCaptureAsync(session, Receive(11, " \r\n ", CaptureRole.Name, time), rules);
-        var later = time.AddSeconds(3);
-        foreach (var received in SpeakerRun(later, 300, 20, ["上書きしない", "未設定を埋めない"]))
-            await _store.AppendCaptureAsync(session, received with { Sequence = received.Sequence + 3 }, rules);
-        var narration = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Narration);
-        await _store.AppendCaptureAsync(session, Receive(8, "地の文", time: later.AddSeconds(3)) with { LabelId = narration.Id }, rules);
-        await _store.AppendCaptureAsync(session, Receive(9, "地の文に付けない", CaptureRole.Name, later.AddSeconds(3)), rules);
 
-        var items = await _store.GetCaptureItemsAsync(session);
-        var edited = items.Where(x => x.Sequence is 4 or 6).ToArray();
-        await _store.SetCaptureSpeakerAsync(session, edited[0].Id, "手動名");
-        await _store.SetCaptureSpeakerAsync(session, edited[1].Id, null);
-        await _store.ResolveCaptureSpeakersAsync(session, time, time.AddSeconds(10));
-        Assert.Equal(new string?[] { null, "花", "手動名", null, null },
-            (await _store.GetCaptureItemsAsync(session)).Select(x => x.Speaker));
-
-        await _store.AppendCaptureAsync(session, Receive(12, "矛盾", CaptureRole.Name, time.AddMilliseconds(50)), rules);
-        await _store.ReapplyCaptureRulesAsync(session, edited.Select(x => x.Id).ToArray(), rules);
-        var after = await _store.GetCaptureItemsAsync(session);
-        Assert.Equal(new string?[] { null, "花", "手動名", null, null }, after.Select(x => x.Speaker));
-        Assert.All(after.Where(x => edited.Any(beforeEdit => beforeEdit.Id == x.Id)), x => Assert.True(x.ManualSpeaker));
-        await _store.ReapplyCaptureRulesAsync(session, [dialogue.Id], rules);
-        Assert.Null((await _store.GetCaptureItemsAsync(session)).Single(x => x.Id == dialogue.Id).Speaker);
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "ゲーム別の話者候補は全取得回の有効話者だけを名称順・重複なしで返す"
-    // oracle = { type = "contract", ref = "IScenarioCaptureStore.GetGameCaptureSpeakersAsync; docs/design/scenario-extraction.md#修正と再適用" }
-    // fault = "名前受信原文や別ゲームを混ぜる、取得回を限定する、または手動未確定と地の文の話者を候補へ戻す"
-    // observable = "公開store APIが返す話者名一覧と空の取得結果"
-    // observation_boundary = "public-boundary"
-    // scope = "SQLite game-wide effective speaker candidates"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task SpeakerCandidatesUseDistinctEffectiveNamesAcrossGameSessions()
-    {
-        var (profile, session) = await StartAsync();
-        var time = DateTimeOffset.UtcNow.AddMinutes(-1);
-        string[] names = ["美咲", "寿季", "修正前", "未確定前", "地の文前"];
-        for (var i = 0; i < names.Length; i++)
-        {
-            var receivedAt = time.AddSeconds(i * 4);
-            await _store.AppendCaptureAsync(session, Receive(i * 2 + 1, names[i], CaptureRole.Name, receivedAt), new());
-            await _store.AppendCaptureAsync(session, Receive(i * 2 + 2, "「発言」", time: receivedAt), new());
-        }
-        await _store.ResolveCaptureSpeakersAsync(session, time, time.AddSeconds(30));
-        var items = await _store.GetCaptureItemsAsync(session);
-        await _store.SetCaptureSpeakerAsync(session, items[2].Id, "手動名");
-        await _store.SetCaptureSpeakerAsync(session, items[3].Id, null);
-        var narration = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Narration);
-        await _store.SetCaptureLabelsAsync(session, [items[4].Id], narration.Id);
-        await _store.AppendCaptureAsync(session, Receive(11, "本文に付かない名前", CaptureRole.Name), new());
-
-        var nextSession = await _store.BeginCaptureSessionAsync(profile.Id);
-        await _store.AppendCaptureAsync(nextSession, Receive(1, "「再登場」"), new());
-        var repeated = Assert.Single(await _store.GetCaptureItemsAsync(nextSession));
-        await _store.SetCaptureSpeakerAsync(nextSession, repeated.Id, "美咲");
-        await _store.AppendCaptureAsync(nextSession, Receive(2, "「別表記」"), new());
-        var variant = Assert.Single(await _store.GetCaptureItemsAsync(nextSession), x => x.Sequence == 2);
-        await _store.SetCaptureSpeakerAsync(nextSession, variant.Id, "美咲ちゃん");
-
-        await _store.UpsertAsync(new("other", "他の作品", "other.exe", null, null, null, GameCardStatus.Unknown));
-        var otherProfile = await _store.GetOrCreateCaptureProfileAsync("other");
-        var otherSession = await _store.BeginCaptureSessionAsync(otherProfile.Id);
-        await _store.AppendCaptureAsync(otherSession, Receive(1, "「他作品」"), new());
-        await _store.SetCaptureSpeakerAsync(otherSession, Assert.Single(await _store.GetCaptureItemsAsync(otherSession)).Id, "別作品の話者");
-
-        IScenarioCaptureStore store = _store;
-        Assert.Equal(new[] { "寿季", "手動名", "美咲", "美咲ちゃん" }, await store.GetGameCaptureSpeakersAsync(profile.Id));
-        Assert.Equal(new[] { "別作品の話者" }, await store.GetGameCaptureSpeakersAsync(otherProfile.Id));
-        Assert.Empty(await store.GetGameCaptureSpeakersAsync(long.MaxValue));
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "明示再適用は選択範囲の自動話者だけを再計算し手動未確定と他範囲を維持する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#修正と再適用" }
-    // fault = "再適用を全履歴へ広げる、または手動NULLを自動値で置換する"
-    // observable = "再適用後の選択・非選択itemの話者と手動分割した原文"
-    // observation_boundary = "public-boundary"
-    // scope = "SQLite selected reapply and manual partition"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task SelectedReapplyAndManualPartitionKeepTheirBoundaries()
-    {
-        var (profile, session) = await StartAsync();
-        var time = DateTimeOffset.UtcNow.AddMinutes(-1);
-        await _store.AppendCaptureAsync(session, Receive(1, "「最初」", time: time), new());
-        await _store.AppendCaptureAsync(session, Receive(3, "「次」", time: time.AddSeconds(5)), new());
-        await _store.AppendCaptureAsync(session, Receive(4, "美咲", CaptureRole.Name, time.AddSeconds(5.2)), new());
-        await _store.ResolveCaptureSpeakersAsync(session, time, DateTimeOffset.UtcNow);
-        var before = await _store.GetCaptureItemsAsync(session);
-        Assert.Null(before[0].Speaker);
-        Assert.Equal("美咲", before[1].Speaker);
-        await _store.AppendCaptureAsync(session, Receive(2, "寿季", CaptureRole.Name, time.AddMilliseconds(200)), new());
-        await _store.AppendCaptureAsync(session, Receive(5, "別の名前", CaptureRole.Name, time.AddSeconds(5.3)), new());
-        await _store.ReapplyCaptureRulesAsync(session, [before[0].Id], new());
-        var after = await _store.GetCaptureItemsAsync(session);
-        Assert.Equal("寿季", after[0].Speaker);
-        Assert.Equal("美咲", after[1].Speaker);
-        await _store.SetCaptureLabelsAsync(session, [after[0].Id], null);
-        await _store.SetCaptureSpeakerAsync(session, after[0].Id, null);
-        await _store.ReapplyCaptureRulesAsync(session, [after[0].Id], new());
-        var intentional = Assert.Single(await _store.GetCaptureItemsAsync(session), x => x.Id == after[0].Id);
-        Assert.Null(intentional.LabelId); Assert.Null(intentional.Speaker);
-        var dialogue = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Dialogue);
-        await _store.SplitCaptureEventAsync(session, 3, [1], [new(null, null), new(dialogue.Id, "手動名")]);
-        var manual = (await _store.GetCaptureItemsAsync(session)).Where(x => x.Sequence == 3).ToArray();
-        await _store.ReapplyCaptureRulesAsync(session, manual.Select(x => x.Id).ToArray(), new() { SplitDialogue = false });
-        var final = (await _store.GetCaptureItemsAsync(session)).Where(x => x.Sequence == 3).ToArray();
-        Assert.Equal(manual.Select(x => (x.Id, x.Start, x.Length)), final.Select(x => (x.Id, x.Start, x.Length)));
-        Assert.Null(final[0].LabelId); Assert.Null(final[0].Speaker);
-        Assert.Equal("手動名", final[1].Speaker);
-        Assert.Equal("「次」", string.Concat(final.Select(x => x.Text)));
-    }
 
     // @test-value v2
     // kind = "invariant"
@@ -666,221 +425,10 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(rules.Selections, savedRules.Selections);
     }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "ゲーム全体の本文とTXTは複数取得回を受信順に含み区間外や他ゲームを混同しない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#ゲーム単位の本文と任意区間" }
-    // fault = "最新回だけを読む、受信時刻で順序を変える、または区間作成で範囲外を消す"
-    // observable = "全体と区間の本文順、手動話者、ラベル条件、全件とページの件数、再読込した区間"
-    // observation_boundary = "public-boundary"
-    // scope = "game-wide SQLite read, range and TXT"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task GameLogAndRangeSpanAcquisitionsWithoutRemovingOutsideText()
-    {
-        var (profile, first) = await StartAsync();
-        await _store.AppendCaptureAsync(first, Receive(2, "「一章」"), new());
-        await _store.AppendCaptureAsync(first, Receive(1, "範囲の前"), new());
-        var old = (await _store.GetCaptureItemsAsync(first))[1];
-        await _store.SetCaptureSpeakerAsync(first, old.Id, "手動名");
-        await _store.EndCaptureSessionAsync(first);
-        var second = await _store.BeginCaptureSessionAsync(profile.Id);
-        await _store.AppendCaptureAsync(second, Receive(1, "「二章」", time: DateTimeOffset.UtcNow.AddDays(-1)), new());
-        for (var i = 2; i <= 205; i++) await _store.AppendCaptureAsync(second, Receive(i, $"範囲の後{i}"), new());
-        await _store.UpsertAsync(new("other", "別作品", "other.exe", null, null, null, GameCardStatus.Unknown));
-        var other = await _store.GetOrCreateCaptureProfileAsync("other");
-        var otherSession = await _store.BeginCaptureSessionAsync(other.Id);
-        await _store.AppendCaptureAsync(otherSession, Receive(1, "別作品の本文"), new());
-        Assert.Empty(await _store.GetCaptureRangesAsync(profile.Id));
-        var beforeRangeSchema = await _store.GetGameCaptureItemsAsync(profile.Id, 0);
-        // Model an existing capture database without the additive range table, using only this test's database.
-        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = "DROP TABLE CaptureRanges";
-            await command.ExecuteNonQueryAsync();
-        }
-        var upgraded = _database.OpenStore();
-        Assert.Equal(beforeRangeSchema, await upgraded.GetGameCaptureItemsAsync(profile.Id, 0));
-        Assert.Empty(await upgraded.GetCaptureRangesAsync(profile.Id));
-        var end = (await _store.GetCaptureItemsAsync(second))[0].EndPosition;
-        var id = await _store.SaveCaptureRangeAsync(profile.Id, " 自由な章名 ", old.StartPosition, end);
-        await _store.SaveCaptureRangeAsync(profile.Id, "自由な章名", new(first, 0, 0), old.StartPosition);
-        var all = await _store.GetGameCaptureItemsAsync(profile.Id, 0);
-        Assert.Equal(207, all.Count);
-        Assert.Equal(new[] { "範囲の前", "「一章」", "「二章」" }, all.Take(3).Select(x => x.Text));
-        Assert.Equal(200, (await _store.GetGameCaptureItemsAsync(profile.Id)).Count);
-        Assert.Equal(all.Skip(7).Select(x => x.Id), (await _store.GetGameCaptureItemsAsync(profile.Id, latest: true)).Select(x => x.Id));
-        Assert.Equal(all.Skip(200).Select(x => x.Id), (await _store.GetGameCaptureItemsAsync(profile.Id, offset: 200)).Select(x => x.Id));
-        var range = await _store.GetGameCaptureItemsAsync(profile.Id, 0, rangeId: id);
-        Assert.Equal(new[] { "「一章」", "「二章」" }, range.Select(x => x.Text));
-        Assert.Equal("手動名", range[0].Speaker);
-        var dialogue = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Dialogue);
-        Assert.Equal(range.Select(x => x.Id), (await _store.GetGameCaptureItemsAsync(profile.Id, 0, labelId: dialogue.Id, rangeId: id)).Select(x => x.Id));
-        var narration = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Narration);
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, 0, labelId: narration.Id, rangeId: id));
-        var txt = ScenarioTextProcessor.FormatTxt(range);
-        Assert.Contains("[セリフ：手動名]", txt); Assert.Contains("「二章」", txt);
-        Assert.DoesNotContain("範囲の", txt); Assert.DoesNotContain("別作品", txt);
-        Assert.Equal(205, (await _store.GetGameCaptureItemsAsync(profile.Id, 0, unclassifiedOnly: true)).Count);
-        var reopened = _database.OpenStore();
-        Assert.Equal(2, (await reopened.GetCaptureRangesAsync(profile.Id)).Count);
-        Assert.All(await reopened.GetCaptureRangesAsync(profile.Id), x => Assert.Equal("自由な章名", x.Name));
-        Assert.Equal(all, await reopened.GetGameCaptureItemsAsync(profile.Id, 0));
-    }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "新規区間は記録先ごとの半開区間として重複を拒否し、区間未登録の判定は検索・ページ分割より先に行う"
-    // fault = "重複した同時登録が両方成功する、端の接触や同名を拒否する、全履歴の未登録本文を拾えない"
-    // observable = "同一・部分・包含の拒否、接触と他記録先の許可、競合後の保存件数、ページ前後の本文"
-    // observation_boundary = "public-boundary"
-    // scope = "記録範囲ごとの区間登録と本文の抽出"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task NewRangesRejectOverlapAtomicallyAndUnregisteredFilteringPrecedesPaging()
-    {
-        var (game, session) = await StartAsync();
-        for (var i = 1; i <= 6; i++) await _store.AppendCaptureAsync(session, Receive(i, $"本文{i}abc"), new());
-        CapturePosition At(long seq, int offset) => new(session, seq, offset);
-        await _store.SaveCaptureRangeAsync(game.Id, "同名", At(3, 1), At(3, 4));
-        await _store.SaveCaptureRangeAsync(game.Id, "同名", At(3, 4), At(4, 0));
-        foreach (var (start, end) in new[] { (At(3, 1), At(3, 4)), (At(3, 0), At(3, 2)), (At(2, 0), At(4, 1)), (At(3, 2), At(3, 3)), (At(2, 0), At(5, 2)) })
-            await Assert.ThrowsAsync<CaptureRangeConflictException>(() => _store.SaveCaptureRangeAsync(game.Id, "重なり", start, end));
-        var first = (await _store.GetGameCaptureItemsAsync(game.Id, limit: 2, latest: true, textSearch: "本文", unregisteredOnly: true)).ToArray();
-        Assert.Equal(new long[] { 5, 6 }, first.Select(item => item.Sequence));
-        var older = await _store.GetGameCaptureItemsAsync(game.Id, limit: 3, latest: true, before: first[0].StartPosition, unregisteredOnly: true);
-        Assert.Equal(new long[] { 1, 2, 4 }, older.Select(item => item.Sequence));
-        await _store.UpsertAsync(new("range-other", "別記録", "other.exe", null, null, null, GameCardStatus.Unknown));
-        var other = await _store.GetOrCreateCaptureProfileAsync("range-other");
-        var otherSession = await _store.BeginCaptureSessionAsync(other.Id);
-        await _store.AppendCaptureAsync(otherSession, Receive(3, "別記録abc"), new());
-        await _store.SaveCaptureRangeAsync(other.Id, "同名", new(otherSession, 3, 1), new(otherSession, 3, 4));
-        Assert.Single(await _store.GetCaptureRangesAsync(other.Id));
-        var branch = await _store.GetOrCreateBranchRecordIdAsync(game.Id, "synthetic-repository", "refs/heads/other");
-        var branchSession = await _store.BeginCaptureSessionAsync(branch);
-        await _store.AppendCaptureAsync(branchSession, Receive(3, "別枝の本文"), new());
-        await _store.SaveCaptureRangeAsync(branch, "同名", new(branchSession, 3, 1), new(branchSession, 3, 4));
-        Assert.Single(await _store.GetCaptureRangesAsync(branch));
 
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        async Task<bool> SaveConcurrentAsync(string name)
-        {
-            await release.Task;
-            try { await _store.SaveCaptureRangeAsync(game.Id, name, At(5, 0), At(6, 0)); return true; }
-            catch (CaptureRangeConflictException) { return false; }
-        }
-        var writers = new[] { Task.Run(() => SaveConcurrentAsync("PC")), Task.Run(() => SaveConcurrentAsync("Web")) };
-        release.SetResult();
-        Assert.Single(await Task.WhenAll(writers), saved => saved);
-        Assert.Equal(3, (await _store.GetCaptureRangesAsync(game.Id)).Count);
-    }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "区間は可変item IDではなく原文位置に結び付き再分割後も同じ文字だけを表示し出力する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#ゲーム単位の本文と任意区間" }
-    // fault = "item再生成で区間が消える、または再分割後のitem全体へ範囲を広げる"
-    // observable = "item ID変更後の区間の文字列とTXT、範囲外を含む全体原文"
-    // observation_boundary = "public-boundary"
-    // scope = "raw-position range persistence and clipping"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task RangeKeepsExactRawPositionsAfterRepartition()
-    {
-        var (profile, session) = await StartAsync();
-        await _store.AppendCaptureAsync(session, Receive(1, "前ABC後"), new());
-        var original = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id));
-        var id = await _store.SaveCaptureRangeAsync(profile.Id, "中間", new(session, 1, 1), new(session, 1, 4));
-        await _store.SplitCaptureEventAsync(session, 1, [2], [new(null, null), new(null, null)]);
-        var parts = await _store.GetGameCaptureItemsAsync(profile.Id, 0, rangeId: id);
-        Assert.DoesNotContain(parts, x => x.Id == original.Id);
-        Assert.Equal(new[] { "A", "BC" }, parts.Select(x => x.Text));
-        Assert.Equal("前ABC後", string.Concat((await _store.GetGameCaptureItemsAsync(profile.Id)).Select(x => x.Text)));
-        Assert.Equal("[未判定]" + Environment.NewLine + "A" + Environment.NewLine + Environment.NewLine
-            + "[未判定]" + Environment.NewLine + "BC" + Environment.NewLine, ScenarioTextProcessor.FormatTxt(parts));
-    }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "区間の保存は同じゲームの有効な文字境界と非空範囲と名前を検証し失敗を保存済みにしない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#ゲーム単位の本文と任意区間" }
-    // fault = "他ゲームや未保存本文や文字途中の境界を受理する、または失敗時に部分区間を残す"
-    // observable = "無効指定の例外と区間0件、元の本文の保持、別ゲームからの範囲読出し拒否"
-    // observation_boundary = "public-boundary"
-    // scope = "range write and owner validation"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task InvalidRangeDoesNotWriteOrChangeText()
-    {
-        var (profile, session) = await StartAsync();
-        await _store.AppendCaptureAsync(session, Receive(1, "🌅e\u0301朝"), new());
-        var item = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id));
-        await _store.UpsertAsync(new("other", "別", "other.exe", null, null, null, GameCardStatus.Unknown));
-        var other = await _store.GetOrCreateCaptureProfileAsync("other");
-        var otherSession = await _store.BeginCaptureSessionAsync(other.Id);
-        await _store.AppendCaptureAsync(otherSession, Receive(1, "別"), new());
-        foreach (var bad in new[] { new CapturePosition(session, 1, 1), new(session, 1, 3), new(session, 9, 0), new(otherSession, 1, 0) })
-            await Assert.ThrowsAsync<ArgumentException>(() => _store.SaveCaptureRangeAsync(profile.Id, "章", bad, item.EndPosition));
-        await Assert.ThrowsAsync<ArgumentException>(() => _store.SaveCaptureRangeAsync(profile.Id, "章", item.StartPosition, new(otherSession, 1, 1)));
-        await Assert.ThrowsAsync<ArgumentException>(() => _store.SaveCaptureRangeAsync(profile.Id, "章", item.EndPosition, item.StartPosition));
-        await Assert.ThrowsAsync<ArgumentException>(() => _store.SaveCaptureRangeAsync(profile.Id, "章", item.EndPosition, item.EndPosition));
-        foreach (var name in new[] { " ", "章\n名" })
-            await Assert.ThrowsAsync<ArgumentException>(() => _store.SaveCaptureRangeAsync(profile.Id, name, item.StartPosition, item.EndPosition));
-        Assert.Empty(await _store.GetCaptureRangesAsync(profile.Id));
-        Assert.Equal(item, Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id)));
-        var id = await _store.SaveCaptureRangeAsync(profile.Id, "章", item.StartPosition, item.EndPosition);
-        await Assert.ThrowsAsync<ArgumentException>(() => _store.GetGameCaptureItemsAsync(other.Id, rangeId: id));
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "プレイ中の区間は開始後から終了までの受理済み本文に固定され取消や未完了終了でも本文保存を止めない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#ゲーム単位の本文と任意区間" }
-    // fault = "開始前や終了後を区間に混ぜる、未完了を自動保存する、または取消で原文まで捨てる"
-    // observable = "固定された区間本文、全体本文、二重開始と空終了の拒否、取消と終了後のdraft状態"
-    // observation_boundary = "public-boundary"
-    // scope = "capture service live range and writer barrier"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task LiveRangeFixesReceivedPositionsWithoutControllingCapture()
-    {
-        var (profile, _) = await StartAsync();
-        var host = new FakeHost();
-        await using var manager = new ScenarioCaptureService(_store, host, NullLogger<ScenarioCaptureService>.Instance);
-        Assert.Throws<InvalidOperationException>(manager.StartRange);
-        await manager.BeginGameAsync("game"); await manager.SelectProcessAsync(Environment.ProcessId);
-        var source = Source with { ProcessId = (uint)Environment.ProcessId };
-        await manager.SaveRulesAsync(new() { Selections = [new(source.HookCode, source.HookName, source.Context, source.Context2, CaptureRole.Body)] });
-        await manager.ConfirmProcessAsync();
-        manager.StartRange();
-        Assert.Throws<InvalidOperationException>(manager.StartRange);
-        Assert.Throws<InvalidOperationException>(() => manager.EndRange());
-        Assert.NotNull(manager.Snapshot.RangeStart);
-        host.Emit(source, "先頭の区間");
-        var first = manager.EndRange();
-        host.Emit(source, "区間外");
-        manager.StartRange(); host.Emit(source, "区間内");
-        var second = manager.EndRange();
-        host.Emit(source, "終了後");
-        await manager.FlushPendingAsync();
-        var firstId = await _store.SaveCaptureRangeAsync(profile.Id, "先頭", first.Start, first.End);
-        var secondId = await _store.SaveCaptureRangeAsync(profile.Id, "途中", second.Start, second.End);
-        Assert.Equal("先頭の区間", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: firstId)).Text);
-        Assert.Equal("区間内", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: secondId)).Text);
-        manager.StartRange(); manager.CancelRange(); Assert.Null(manager.Snapshot.RangeStart);
-        manager.StartRange(); host.Emit(source, "未完了でも保存する本文");
-        await manager.FinishAsync();
-        Assert.Null(manager.Snapshot.RangeStart);
-        Assert.Equal(2, (await _store.GetCaptureRangesAsync(profile.Id)).Count);
-        Assert.Equal(new[] { "先頭の区間", "区間外", "区間内", "終了後", "未完了でも保存する本文" }, (await _store.GetGameCaptureItemsAsync(profile.Id)).Select(x => x.Text));
-    }
 
     // @test-value v2
     // kind = "invariant"
@@ -922,7 +470,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         host.Emit(source, "「切替後の本文」");
         await manager.FinishAsync();
         Assert.Equal(host.Path, (await _store.GetCaptureProfilesAsync()).Single().BodyExecutablePath);
-        Assert.Equal(new[] { "「確定した本文」", "「切替後の本文」" }, (await _store.GetGameCaptureItemsAsync(profile.Id, 0)).Select(x => x.Text));
+        Assert.Equal(new[] { "「確定した本文」", "「切替後の本文」" }, (await _store.ReadRecordForTestAsync(profile.Id)).Select(x => x.Text));
         using var process = Process.GetCurrentProcess();
         Assert.False(process.HasExited);
     }
@@ -946,41 +494,6 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.False(process.Matches("another-game"));
     }
 
-    // @test-value v2
-    // kind = "compatibility"
-    // claim = "固定分類での閲覧とTXTは保存済みの独自分類名と同種別の本文を欠かさない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#原文と分類" }
-    // fault = "分類絞り込みが最初のラベルIDだけを読み同種別の独自名データを除外する"
-    // observable = "再読込した分類名と本文、種別指定の全件・ページ・TXT、非該当種別の結果"
-    // observation_boundary = "public-boundary"
-    // scope = "existing capture label references and fixed-kind retrieval"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task FixedKindFilterKeepsExistingCustomClassification()
-    {
-        var (profile, session) = await StartAsync();
-        long label;
-        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = "INSERT INTO CaptureLabels(CaptureGameId,Name,Kind) VALUES($game,'心の声',0) RETURNING Id";
-            command.Parameters.AddWithValue("$game", profile.Id);
-            label = (long)(await command.ExecuteScalarAsync())!;
-        }
-        await _store.AppendCaptureAsync(session, Receive(1, "「発言」"), new());
-        await _store.AppendCaptureAsync(session, Receive(2, "内心") with { LabelId = label }, new());
-        await _store.AppendCaptureAsync(session, Receive(3, "地の文"), new() { OutsideIsNarration = true });
-        var reopened = _database.OpenStore();
-        var dialogue = await reopened.GetGameCaptureItemsAsync(profile.Id, 0, kind: CaptureKind.Dialogue);
-        Assert.Equal(new[] { "「発言」", "内心" }, dialogue.Select(x => x.Text));
-        Assert.Equal(new[] { "セリフ", "心の声" }, dialogue.Select(x => x.LabelName));
-        Assert.Equal("内心", Assert.Single(await reopened.GetGameCaptureItemsAsync(profile.Id, 1, 1, kind: CaptureKind.Dialogue)).Text);
-        Assert.Equal("地の文", Assert.Single(await reopened.GetGameCaptureItemsAsync(profile.Id, 0, kind: CaptureKind.Narration)).Text);
-        Assert.Contains("[心の声：話者未確定]", ScenarioTextProcessor.FormatTxt(dialogue));
-        Assert.Equal(3, (await reopened.GetGameCaptureItemsAsync(profile.Id, 0)).Count);
-    }
 
     // @test-value v2
     // kind = "invariant"
@@ -1054,13 +567,14 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(raw, string.Concat(preview.Select(x => x.Text)));
         Assert.Equal("美咲", Assert.Single(preview, x => x.Kind == CaptureKind.Dialogue).Speaker);
         Assert.All(preview.Where(x => x.Kind is null), item => Assert.Null(item.Speaker));
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, 0));
+        Assert.Empty(await _store.ReadRecordForTestAsync(profile.Id));
         Assert.Empty((await _store.GetCaptureProfilesAsync()).Single().Rules.Selections);
         foreach (var candidate in manager.Snapshot.Candidates)
             foreach (var sample in candidate.Samples)
                 await _store.AppendCaptureAsync(oracleSession, new(sample.Sequence, sample.ReceivedAt, candidate.Source, sample.Text, candidate.Role, candidate.LabelId), rules);
         await _store.ResolveCaptureSpeakersAsync(oracleSession, preview[0].ReceivedAt, DateTimeOffset.UtcNow);
-        Assert.Equal(ScenarioTextProcessor.FormatTxt(await _store.GetCaptureItemsAsync(oracleSession)), ScenarioTextProcessor.FormatTxt(preview));
+        Assert.Equal((await _store.GetCaptureItemsAsync(oracleSession)).Select(row => (row.Text, row.LabelName, row.Kind, row.Speaker)),
+            preview.Select(row => (row.Text, row.LabelName, row.Kind, row.Speaker)));
         await manager.SaveRulesAsync(rules with { Selections = [rules.Selections[0] with { Role = CaptureRole.None }, rules.Selections[1]] });
         Assert.Empty(manager.Snapshot.PreviewItems);
         var narration = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Narration);
@@ -1083,235 +597,11 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Empty(manager.Snapshot.Candidates); Assert.Empty(manager.Snapshot.PreviewItems);
     }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "履歴検索は名前・本文の独立した部分一致と区間・分類をANDで組み合わせ、空条件は制限せず、一致後にページを切る"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#UIとTXT" }
-    // fault = "名前と本文をORで照合する、非表示の話者・区間外原文を検索する、検索語をLIKEとして扱う、または検索前にページを切る"
-    // observable = "検索・区間・分類・ページ指定で再読込した本文とTXT"
-    // observation_boundary = "public-boundary"
-    // scope = "capture history search and paging"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task HistorySearchUsesDisplayedTextAndEffectiveSpeakerBeforePaging()
-    {
-        var (profile, session) = await StartAsync();
-        await _store.AppendCaptureAsync(session, Receive(1, "外🌅「ÉCHO%_」末尾"), new() { OutsideIsNarration = true });
-        await _store.AppendCaptureAsync(session, Receive(2, "「二番目」"), new());
-        await _store.AppendCaptureAsync(session, Receive(3, "「三番目」"), new());
-        await _store.AppendCaptureAsync(session, Receive(4, "未判定%_"), new());
-        var items = await _store.GetGameCaptureItemsAsync(profile.Id, 0);
-        var dialogue = items.Single(x => x.Sequence == 1 && x.Kind == CaptureKind.Dialogue);
-        var narration = items.First(x => x.Kind == CaptureKind.Narration);
-        foreach (var item in items.Where(x => x.Kind == CaptureKind.Dialogue))
-            await _store.SetCaptureSpeakerAsync(session, item.Id, "Alice");
-        await _store.SetCaptureSpeakerAsync(session, narration.Id, "Hidden");
-        await _store.AppendCaptureAsync(session, Receive(5, "「ÉCHO%_」"), new());
-        var otherSpeaker = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, 1, latest: true));
-        await _store.SetCaptureSpeakerAsync(session, otherSpeaker.Id, "Bob");
-        await _store.AppendCaptureAsync(session, Receive(6, "ALICE本文だけ"), new());
-        var range = await _store.SaveCaptureRangeAsync(profile.Id, "引用内", dialogue.StartPosition with { Offset = dialogue.Start + 1 }, dialogue.EndPosition with { Offset = dialogue.Start + dialogue.Length - 1 });
-        var combined = await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: range, kind: CaptureKind.Dialogue, textSearch: " écho%_ ", speakerSearch: " lic ");
-        Assert.Equal("ÉCHO%_", Assert.Single(combined).Text);
-        Assert.Equal("[セリフ：Alice]\nÉCHO%_", ScenarioTextProcessor.FormatTxt(combined).ReplaceLineEndings("\n").TrimEnd());
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: range, textSearch: "外", speakerSearch: "Alice"));
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: range, textSearch: "「"));
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: range, speakerSearch: "Bob"));
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, textSearch: "存在しない", speakerSearch: "Alice"));
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, textSearch: "ÉCHO", speakerSearch: "存在しない"));
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, speakerSearch: "Hidden"));
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, textSearch: "Bob"));
-        Assert.Equal("ALICE本文だけ", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, textSearch: "alice")).Text);
-        Assert.Equal(new[] { "「ÉCHO%_」", "未判定%_", "「ÉCHO%_」" }, (await _store.GetGameCaptureItemsAsync(profile.Id, 0, textSearch: "%_")).Select(x => x.Text));
-        Assert.Equal("未判定%_", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, unclassifiedOnly: true, textSearch: "%_")).Text);
-        Assert.Equal("「二番目」", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, 1, 1, kind: CaptureKind.Dialogue, speakerSearch: "ALICE")).Text);
-        Assert.Equal("「三番目」", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, 1, 1, textSearch: "番目", speakerSearch: "ALICE")).Text);
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, 1, 2, textSearch: "番目", speakerSearch: "ALICE"));
-        Assert.Equal(new long[] { 2, 3 }, (await _store.GetGameCaptureItemsAsync(profile.Id, 2, latest: true, speakerSearch: "alice")).Select(x => x.Sequence));
-        var all = await _store.GetGameCaptureItemsAsync(profile.Id, 0, textSearch: "  ", speakerSearch: "alice");
-        Assert.Equal(3, all.Count);
-        Assert.Contains("「三番目」", ScenarioTextProcessor.FormatTxt(all));
-        Assert.Equal(3, (await _store.GetGameCaptureItemsAsync(profile.Id, 0, labelId: dialogue.LabelId, speakerSearch: "alice")).Count);
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id, kind: CaptureKind.Narration, speakerSearch: "alice"));
-        Assert.Equal(8, (await _store.GetGameCaptureItemsAsync(profile.Id, 0, textSearch: " ", speakerSearch: "\t")).Count);
-    }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "選択削除は選択した分割片の原文全体だけを消し、残る本文・名前受信・区間位置を保持する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#保存と登録削除" }
-    // fault = "選択片だけ消して原文を再適用で復活させる、別原文や名前を消す、または区間を削除する"
-    // observable = "削除確認の原文と分割数、再読込した本文・区間・件数と再適用後の本文"
-    // observation_boundary = "public-boundary"
-    // scope = "capture original-event deletion"
-    // lifecycle = "permanent"
-    // impact = "利用者が消した原文の復活や別本文の消失を防ぐ"
-    // distinction = "既存の分割・再適用testでは原文削除と区間保持を検証できない"
-    // @end-test-value
-    [Fact]
-    public async Task DeletingSelectedPieceRemovesWholeOriginalAndKeepsRangesAndOtherEvents()
-    {
-        var (profile, session) = await StartAsync();
-        const string raw = "朝「会話」余韻";
-        await _store.AppendCaptureAsync(session, Receive(1, raw), new() { OutsideIsNarration = true });
-        await _store.AppendCaptureAsync(session, Receive(2, "残す本文"), new());
-        await _store.AppendCaptureAsync(session, Receive(3, "名前", CaptureRole.Name), new());
-        var items = await _store.GetGameCaptureItemsAsync(profile.Id, 0);
-        var rangeId = await _store.SaveCaptureRangeAsync(profile.Id, "消える区間", items[0].StartPosition, items[2].EndPosition);
-        var range = Assert.Single(await _store.GetCaptureRangesAsync(profile.Id));
-        var target = Assert.Single(await _store.GetCaptureDeletionTargetsAsync(profile.Id, [items[0].Id, items[1].Id, items[1].Id]));
-        Assert.Equal(new CaptureEventKey(session, 1), target.Key);
-        Assert.Equal(raw, target.RawText); Assert.Equal(3, target.ItemCount);
-        await _store.DeleteCaptureEventsAsync(profile.Id, [target.Key, target.Key]);
-        await _store.ReapplyCaptureRulesAsync(session, items.Select(x => x.Id).ToArray(), new() { SplitDialogue = false });
-        var reopened = _database.OpenStore();
-        Assert.Equal("残す本文", Assert.Single(await reopened.GetGameCaptureItemsAsync(profile.Id, 0)).Text);
-        Assert.Equal(new CaptureHistoryCounts(1, 2, 1), await reopened.GetCaptureHistoryCountsAsync(profile.Id));
-        Assert.Equal(range, Assert.Single(await reopened.GetCaptureRangesAsync(profile.Id)));
-        Assert.Empty(await reopened.GetGameCaptureItemsAsync(profile.Id, rangeId: rangeId));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.SplitCaptureEventAsync(session, 1, []));
-    }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "履歴全削除は対象ゲームの全受信・区間・取得回・取得元だけを消し設定・分類・ゲーム登録と別ゲーム履歴を保つ"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#保存と登録削除" }
-    // fault = "名前受信や取得元を残す、設定や分類を消す、または別ゲームを削除する"
-    // observable = "全削除前後の履歴件数・取得回・取得元数と設定・分類・登録・別ゲームの公開読出し値"
-    // observation_boundary = "public-boundary"
-    // scope = "profile-scoped full capture history deletion"
-    // lifecycle = "permanent"
-    // impact = "消す対象外の利用者設定と履歴の損失を防ぐ"
-    // distinction = "schema初期化testは削除処理の所有者境界と関連行の除去を通らない"
-    // @end-test-value
-    [Fact]
-    public async Task ClearHistoryKeepsSettingsRegistrationLabelsAndOtherProfile()
-    {
-        var (profile, session) = await StartAsync();
-        profile = profile with { Enabled = false, BodyExecutablePath = "C:\\game.exe", Rules = new() { Names = ["保存名"], SplitDialogue = false } };
-        await _store.SaveCaptureProfileAsync(profile);
-        await _store.AppendCaptureAsync(session, Receive(1, "本文"), new());
-        await _store.AppendCaptureAsync(session, Receive(2, "名前", CaptureRole.Name), new());
-        var item = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id));
-        await _store.SaveCaptureRangeAsync(profile.Id, "区間", item.StartPosition, item.EndPosition);
-        var labels = await _store.GetCaptureLabelsAsync(profile.Id);
-        var game = await _store.FindByIdAsync("game");
-        await _store.UpsertAsync(new("other", "別作品", "other.exe", null, null, null, GameCardStatus.Unknown));
-        var other = await _store.GetOrCreateCaptureProfileAsync("other");
-        var otherSession = await _store.BeginCaptureSessionAsync(other.Id);
-        await _store.AppendCaptureAsync(otherSession, Receive(1, "別作品の本文"), new());
-        Assert.Equal(new CaptureHistoryCounts(1, 2, 1), await _store.GetCaptureHistoryCountsAsync(profile.Id));
-        await _store.ClearCaptureHistoryAsync(profile.Id);
-        Assert.Equal(new CaptureHistoryCounts(0, 0, 0), await _store.GetCaptureHistoryCountsAsync(profile.Id));
-        Assert.Empty(await _store.GetCaptureSessionsAsync(profile.Id));
-        Assert.Equal(labels, await _store.GetCaptureLabelsAsync(profile.Id));
-        Assert.Equal(game, await _store.FindByIdAsync("game"));
-        var saved = (await _store.GetCaptureProfilesAsync()).Single(x => x.Id == profile.Id);
-        Assert.Equal(profile.Enabled, saved.Enabled); Assert.Equal(profile.BodyExecutablePath, saved.BodyExecutablePath);
-        Assert.False(saved.Rules.SplitDialogue); Assert.Equal(profile.Rules.Names, saved.Rules.Names);
-        Assert.Equal("別作品の本文", Assert.Single(await _store.GetGameCaptureItemsAsync(other.Id)).Text);
-        await using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
-        await connection.OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT COUNT(*) FROM CaptureSources WHERE SessionId=$session";
-        command.Parameters.AddWithValue("$session", session);
-        Assert.Equal(0L, await command.ExecuteScalarAsync());
-    }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "削除集合に別ゲーム・欠落・名前受信が混ざると全体を拒否し、有効な本文を部分削除しない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#保存と登録削除" }
-    // fault = "無効なIDを無視する、所有者を検証しない、または先行する有効対象をcommitする"
-    // observable = "確認取得・削除の例外と失敗後の両ゲーム履歴件数・本文"
-    // observation_boundary = "public-boundary"
-    // scope = "capture deletion ownership and transaction atomicity"
-    // lifecycle = "permanent"
-    // risk_tags = ["irreversible-data-loss"]
-    // @end-test-value
-    [Fact]
-    public async Task InvalidDeletionTargetsRejectWholeSelectionWithoutPartialWrites()
-    {
-        var (profile, session) = await StartAsync();
-        await _store.AppendCaptureAsync(session, Receive(1, "対象"), new());
-        await _store.AppendCaptureAsync(session, Receive(2, "名前", CaptureRole.Name), new());
-        var item = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id));
-        await _store.UpsertAsync(new("other", "別作品", "other.exe", null, null, null, GameCardStatus.Unknown));
-        var other = await _store.GetOrCreateCaptureProfileAsync("other");
-        var otherSession = await _store.BeginCaptureSessionAsync(other.Id);
-        await _store.AppendCaptureAsync(otherSession, Receive(1, "保護対象"), new());
-        var otherItem = Assert.Single(await _store.GetGameCaptureItemsAsync(other.Id));
-        await Assert.ThrowsAsync<ArgumentException>(() => _store.GetCaptureDeletionTargetsAsync(profile.Id, [item.Id, otherItem.Id]));
-        await Assert.ThrowsAsync<ArgumentException>(() => _store.GetCaptureDeletionTargetsAsync(profile.Id, [item.Id, long.MaxValue]));
-        foreach (var invalid in new[] { new CaptureEventKey(otherSession, 1), new CaptureEventKey(session, 999), new CaptureEventKey(session, 2) })
-        {
-            await Assert.ThrowsAsync<ArgumentException>(() => _store.DeleteCaptureEventsAsync(profile.Id, [new(session, 1), invalid]));
-            Assert.Equal(new CaptureHistoryCounts(1, 2, 0), await _store.GetCaptureHistoryCountsAsync(profile.Id));
-            Assert.Equal("対象", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id)).Text);
-            Assert.Equal("保護対象", Assert.Single(await _store.GetGameCaptureItemsAsync(other.Id)).Text);
-        }
-        await Assert.ThrowsAsync<ArgumentException>(() => _store.ClearCaptureHistoryAsync(long.MaxValue));
-    }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "区間の改名・削除は同じゲームの定義だけを変更し、原文と本文を変更しない"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#ゲーム単位の本文と任意区間" }
-    // fault = "別所有者の区間を操作する、不正な名前を保存する、または区間削除で本文を消す"
-    // observable = "区間名・位置と不正操作の例外、操作前後の本文・原文件数"
-    // observation_boundary = "public-boundary"
-    // scope = "capture range definition management"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task RangeRenameAndDeleteOnlyChangeOwnedDefinition()
-    {
-        var (profile, session) = await StartAsync();
-        await _store.AppendCaptureAsync(session, Receive(1, "「本文」"), new());
-        var item = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id));
-        var id = await _store.SaveCaptureRangeAsync(profile.Id, "区間", item.StartPosition, item.EndPosition);
-        var original = Assert.Single(await _store.GetCaptureRangesAsync(profile.Id));
-        foreach (var invalid in new[] { " ", "a\nb", "a\rb" })
-            await Assert.ThrowsAsync<ArgumentException>(() => _store.UpdateCaptureRangeAsync(profile.Id, id, invalid, []));
-        await Assert.ThrowsAsync<ArgumentException>(() => _store.UpdateCaptureRangeAsync(long.MaxValue, id, "別", []));
-        await Assert.ThrowsAsync<ArgumentException>(() => _store.DeleteCaptureRangeAsync(long.MaxValue, id));
-        Assert.Equal(original, Assert.Single(await _store.GetCaptureRangesAsync(profile.Id)));
-        await _store.UpdateCaptureRangeAsync(profile.Id, id, "  新しい名前  ", []);
-        Assert.Equal(original with { Name = "新しい名前" }, Assert.Single(await _store.GetCaptureRangesAsync(profile.Id)));
-        await _store.DeleteCaptureRangeAsync(profile.Id, id);
-        Assert.Empty(await _store.GetCaptureRangesAsync(profile.Id));
-        Assert.Equal(item, Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id)));
-        Assert.Equal(new CaptureHistoryCounts(1, 1, 0), await _store.GetCaptureHistoryCountsAsync(profile.Id));
-    }
 
-    [Fact]
-    public async Task RangeBoundariesCanTouchButFailedUpdatesKeepTheSavedDefinition()
-    {
-        var (profile, session) = await StartAsync();
-        const string body = "前🎮中😀後";
-        await _store.AppendCaptureAsync(session, Receive(1, body), new());
-        var original = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id));
-        CapturePosition At(int offset) => new(session, 1, offset);
-
-        var first = await _store.SaveCaptureRangeAsync(profile.Id, "前半", At(0), At(1));
-        var second = await _store.SaveCaptureRangeAsync(profile.Id, "後半", At(6), At(7));
-        await _store.UpdateCaptureRangeAsync(profile.Id, first, "前の区間", ["前"], new(profile.Id, At(0), At(6)));
-        await Assert.ThrowsAsync<CaptureRangeConflictException>(() =>
-            _store.UpdateCaptureRangeAsync(profile.Id, first, "保存しない", ["変更しない"], new(profile.Id, At(0), At(7))));
-        await Assert.ThrowsAsync<ArgumentException>(() =>
-            _store.UpdateCaptureRangeAsync(profile.Id, first, "保存しない", [], new(profile.Id, At(0), At(2))));
-
-        var ranges = await _store.GetCaptureRangesAsync(profile.Id);
-        Assert.Equal(first, ranges[0].Id);
-        Assert.Equal("前の区間", ranges[0].Name);
-        Assert.Equal(new[] { "前" }, ranges[0].Tags);
-        Assert.Equal(second, ranges[1].Id);
-        Assert.Equal(ranges[1].Start, ranges[0].End);
-        Assert.Equal("前🎮中😀", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: first)).Text);
-        Assert.Equal("後", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id, rangeId: second)).Text);
-        Assert.Equal(original, Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id)));
-    }
 
     private sealed class FakeHost : ILunaCaptureHost
     {
@@ -1355,13 +645,11 @@ public sealed class ScenarioCaptureTests : IDisposable
             await using var command = connection.CreateCommand();
             command.CommandText = """
                 PRAGMA foreign_keys=OFF;
-                DROP TABLE ScenarioSceneConnections; DROP TABLE ScenarioSceneTags; DROP TABLE ScenarioSceneRanges; DROP TABLE ScenarioScenes;
-                DROP TABLE CaptureRangeTags; DROP TABLE ScenarioGameTags;
                 DROP TABLE ScenarioMatchProgress; DROP TABLE ScenarioMatchRanges; DROP TABLE ScenarioSequenceIndex; DROP TABLE ScenarioMaterialState;
-                DROP TABLE ScenarioFlowRegions; DROP TABLE ScenarioFlowCuts;
+                DROP TABLE CaptureDiscontinuities; DROP TABLE CaptureBookmarks; DROP TABLE CaptureDeletedSpans;
                 DROP TABLE CaptureEventImages; DROP TABLE CaptureImages;
-                DROP TABLE CaptureRanges; DROP TABLE CaptureItems; DROP TABLE CaptureEvents; DROP TABLE CaptureSources;
-                DROP TABLE CaptureSessions; DROP TABLE CaptureLabels; DROP TABLE CaptureGames;
+                DROP TABLE CaptureItems; DROP TABLE CaptureEvents; DROP TABLE CaptureSources;
+                DROP TABLE CaptureSessions; DROP TABLE CaptureLabels; DROP TABLE ScenarioBranchHistory; DROP TABLE CaptureGames;
                 """;
             await command.ExecuteNonQueryAsync();
         }
@@ -1371,6 +659,60 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(links, await upgraded.GetByGameIdAsync("game"));
         Assert.Equal(history, (await upgraded.GetLatestByRepositoryIdsAsync(["repo"], 10))["repo"]);
         Assert.Equal(new[] { CaptureKind.Dialogue, CaptureKind.Narration }, (await upgraded.GetCaptureLabelsAsync(profile.Id)).Select(x => x.Kind));
+    }
+
+    [Fact]
+    public async Task NameCapturedAfterPauseDoesNotFillEarlierDialogue()
+    {
+        var (profile, session) = await StartAsync();
+        var moment = DateTimeOffset.UtcNow.AddSeconds(-10);
+        var source = new CaptureSource(100, 1, 2, 0, "body", "body");
+        var name = source with { Address = 9, HookName = "name" };
+        var rules = new CaptureRules();
+        await _store.AppendCaptureAsync(session, new(1, moment, source, "「合成の発言」", CaptureRole.Body), rules);
+        await _store.RecordCaptureDiscontinuitiesAsync([new(session, 2)]);
+        await _store.AppendCaptureAsync(session, new(2, moment.AddMilliseconds(20), name, "別の話者", CaptureRole.Name), rules);
+        await _store.ResolveCaptureSpeakersAsync(session, moment, DateTimeOffset.UtcNow);
+        var item = Assert.Single(await _store.ReadRecordForTestAsync(profile.Id));
+        Assert.Null(item.Speaker);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BackfilledNameKeepsReceiveOrderAcrossSelectedSourceLoss(bool selectedSourceLost)
+    {
+        await StartAsync();
+        var host = new FakeHost();
+        await using var manager = new ScenarioCaptureService(_store, host, NullLogger<ScenarioCaptureService>.Instance);
+        Assert.True(await manager.BeginGameAsync("game"));
+        await manager.SelectProcessAsync(Environment.ProcessId);
+        var body = Source with { ProcessId = (uint)Environment.ProcessId };
+        var name = body with { Address = 101, HookName = "name" };
+        var unused = body with { Address = 102, HookName = "unused" };
+        var bodySource = new CaptureSelection(body.HookCode, body.HookName, body.Context, body.Context2, CaptureRole.Body);
+        var rules = new CaptureRules { Selections = [bodySource] };
+        await manager.SaveRulesAsync(rules);
+        await manager.ConfirmProcessAsync();
+        var session = manager.Snapshot.SessionId!.Value;
+        var start = DateTimeOffset.UtcNow;
+
+        host.Emit(name, "");
+        host.Emit(body, "「合成の発言」");
+        host.Emit(selectedSourceLost ? body : unused, new string('長', 1024 * 1024 + 1));
+        host.Emit(name, "合成の話者");
+        await manager.SaveRulesAsync(rules with
+        {
+            Selections = [bodySource, new(name.HookCode, name.HookName, name.Context, name.Context2, CaptureRole.Name)]
+        }, name);
+        await manager.FlushPendingAsync();
+        await _store.ResolveCaptureSpeakersAsync(session, start, DateTimeOffset.UtcNow.AddSeconds(3));
+
+        var line = Assert.Single(await _store.GetCaptureItemsAsync(session));
+        Assert.Equal(2, line.Sequence);
+        Assert.Equal(selectedSourceLost ? null : "合成の話者", line.Speaker);
+        Assert.False(await _store.HasGapBetweenForTestAsync(new(session, 0), new(session, 2)));
+        Assert.Equal(selectedSourceLost, await _store.HasGapBetweenForTestAsync(new(session, 2), new(session, 4)));
     }
 
     public void Dispose() => _database.Dispose();

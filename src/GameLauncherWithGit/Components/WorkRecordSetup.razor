@@ -2,6 +2,7 @@
 @inject IScenarioCaptureStore Store
 @inject ScenarioCaptureService CaptureService
 @inject PlayRecordingOperations Recording
+@inject ScenarioScreenshotService Screenshots
 
 <div class="work-record-setup">
     <label><input type="checkbox" checked="@(Profile?.Enabled == true)" disabled="@Busy" @onchange="SetEnabledAsync" /> 次回起動時に記録</label>
@@ -80,6 +81,10 @@
             </details>
         }
     }
+    <details>
+        <summary>★のショートカット・撮影先</summary>
+        <ScenarioScreenshotSettings AllowWindow="@(Ours && Snapshot.Recording)" SelectCaptureWindow="SelectWindowAsync" />
+    </details>
 </div>
 
 @code {
@@ -147,6 +152,15 @@
         var pause = !Snapshot.Paused;
         var target = Target();
         return Run(() => Recording.PauseDesktopAsync(target, pause));
+    }
+
+    private Task SelectWindowAsync(CaptureWindow? window)
+    {
+        var live = CaptureService.Snapshot;
+        if (live.Profile?.GameId != GameId || live.SessionId != Snapshot.SessionId)
+            throw new InvalidOperationException("記録対象が変わりました。");
+        Screenshots.SelectWindow(window);
+        return Task.CompletedTask;
     }
 
     private string GetUse(CaptureCandidate candidate) => candidate.Role switch

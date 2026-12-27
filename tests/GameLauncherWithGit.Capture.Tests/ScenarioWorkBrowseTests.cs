@@ -32,7 +32,8 @@ public sealed class ScenarioWorkBrowseTests : IAsyncDisposable
         Assert.Equal(new[] { "再訪の直前", "「合成の発言」", "再訪の直後", "「名乗らない発言」" }, context.Select(row => row.Item.Text));
         await Assert.ThrowsAsync<InvalidOperationException>(() => _store.GetWorkContextAsync(other, selected));
 
-        await _store.CorrectCaptureItemAsync(branch, selected.Item, false, null, true, "訂正話者");
+        await _store.CorrectCaptureSpeakerAsync(branch, selected.Item, "訂正話者");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _store.CorrectCaptureSpeakerAsync(branch, selected.Item, "古い表示"));
         var corrected = Assert.Single((await _store.GetWorkPageAsync(work, ScenarioWorkRows.Speaker, speaker: "訂正話者")).Items);
         Assert.Equal(selected.Item.Id, corrected.Item.Id);
         Assert.Equal(first, Assert.Single((await _store.GetWorkPageAsync(work, ScenarioWorkRows.Speaker, speaker: "アキ")).Items).Item.SessionId);

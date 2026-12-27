@@ -30,66 +30,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         _capture = new(_store, _host, NullLogger<ScenarioCaptureService>.Instance, _resolver);
         var desktop = new SyntheticDesktopServices();
         _screenshots = new(_capture, _store, _platform, desktop, NullLogger<ScenarioScreenshotService>.Instance, desktop);
-        _play = new(_capture, _store, _screenshots, _store);
-    }
-
-    /// <summary>
-    /// The Web read path reports the selected branch, applies both search fields ahead of paging,
-    /// and returns image counts only for the requested events. After a branch change the old
-    /// display token cannot obtain metadata or text from the new recording root.
-    /// </summary>
-    [Fact]
-    public async Task WebSearchAndImageCountsStayWithinTheDisplayedRecordingRoot()
-    {
-        var repo = Directory.CreateDirectory(Path.Combine(_directory.FullName, "web-repo")).FullName;
-        await RunGitAsync(repo, "init", "--initial-branch=a");
-        await RunGitAsync(repo, "commit", "--allow-empty", "-m", "initial");
-        await RunGitAsync(repo, "branch", "b");
-        await AddGameAsync("game", repo);
-        var input = new SyntheticHost();
-        await using var capture = new ScenarioCaptureService(_store, input, NullLogger<ScenarioCaptureService>.Instance,
-            new ScenarioRecordTargetResolver(_store, _store, _git, _store));
-        var desktop = new SyntheticDesktopServices();
-        await using var screenshots = new ScenarioScreenshotService(capture, _store, new SyntheticScreenshotPlatform(),
-            desktop, NullLogger<ScenarioScreenshotService>.Instance, desktop);
-        var web = new PlayRecordingOperations(capture, _store, screenshots, _store);
-        await capture.PreparePlayTargetAsync("game");
-        await capture.SelectProcessAsync(Environment.ProcessId);
-        await capture.SaveRulesAsync(BodyRules);
-        await capture.ConfirmProcessAsync();
-
-        var a = Assert.IsType<PlayRecordingState>(await web.GetCurrentStateAsync());
-        Assert.Equal("refs/heads/a", a.RecordingBranchRef);
-        var emit = input.FreezeOutput();
-        emit("match first");
-        emit("match second");
-        emit("unrelated");
-        await capture.FlushPendingAsync();
-        var items = (await web.GetItemsAsync("game", a.Target)).Items;
-        await web.SetSpeakerAsync("game", a.Target, items[0], "Fixture speaker");
-        var filtered = await web.GetItemsAsync("game", a.Target, limit: 1,
-            textSearch: "MATCH", speakerSearch: "fixture");
-        var row = Assert.Single(filtered.Items);
-        Assert.Equal("match first", row.Text);
-        Assert.False(filtered.HasMore);
-
-        // The count request carries only the keys of the visible events, not the whole history or any image data.
-        var imageKey = new CaptureEventKey(row.SessionId, row.Sequence);
-        var emptyKey = new CaptureEventKey(items[1].SessionId, items[1].Sequence);
-        var frame = SyntheticScreenshotPlatform.Frame;
-        await _store.SaveScreenshotAsync(new(a.Target.ProfileId, imageKey),
-            new(frame.Width, frame.Height, frame.PixelHash, frame.PngBytes), DateTimeOffset.UtcNow);
-        var counts = await web.GetScreenshotCountsAsync("game", a.Target, [imageKey, emptyKey]);
-        Assert.Equal(2, counts.Count);
-        Assert.Equal(1, counts[imageKey]);
-        Assert.Equal(0, counts[emptyKey]);
-
-        await RunGitAsync(repo, "switch", "b");
-        var b = Assert.IsType<PlayRecordingState>(await web.GetCurrentStateAsync());
-        Assert.Equal("refs/heads/b", b.RecordingBranchRef);
-        Assert.NotEqual(a.Target.RecordId, b.Target.RecordId);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => web.GetItemsAsync("game", a.Target, textSearch: "match"));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => web.GetScreenshotCountsAsync("game", a.Target, [imageKey]));
+        _play = new(_capture, _store, _screenshots);
     }
 
     // @test-value v2
@@ -119,7 +60,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         var oldConnection = _host.FreezeOutput();
         oldConnection("a before checkout");
         await _capture.FlushPendingAsync();
-        var original = Assert.Single((await _play.GetItemsAsync("game", a.Target)).Items);
+        var original = Assert.IsType<CaptureTextItem>(await _play.GetLatestTextAsync("game", a.Target));
         Assert.NotEqual(profile.Id, a.Target.ProfileId);
 
         await RunGitAsync(repo, "commit", "--allow-empty", "-m", "same branch");
@@ -148,17 +89,17 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.NotEqual(a.Target.ProfileId, b.Target.ProfileId);
         Assert.NotEqual(a.Target.SessionId, b.Target.SessionId);
         Assert.NotEqual(a.Target.ScopeVersion, b.Target.ScopeVersion);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.SetSpeakerAsync("game", a.Target, original, "stale"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.GetLatestTextAsync("game", a.Target));
         oldConnection("late A after reconnect");
         _host.FreezeOutput()("b body");
         await _capture.FlushPendingAsync();
-        Assert.Equal("b body", Assert.Single((await _play.GetItemsAsync("game", b.Target)).Items).RawText);
+        Assert.Equal("b body", Assert.IsType<CaptureTextItem>(await _play.GetLatestTextAsync("game", b.Target)).RawText);
 
         await RunGitAsync(repo, "switch", "--detach");
         Assert.Null(await _play.GetCurrentStateAsync());
         Assert.Equal("game", _capture.Snapshot.PlayGameId);
         Assert.Null(await _resolver.GetCurrentRecordIdAsync("game"));
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id));
+        Assert.Empty(await _store.ReadRecordForTestAsync(profile.Id));
 
         await RunGitAsync(repo, "switch", "a");
         var again = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
@@ -166,13 +107,15 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.Equal(a.Target.ProfileId, again.Target.ProfileId);
         Assert.NotEqual(a.Target.ScopeVersion, again.Target.ScopeVersion);
         Assert.NotEqual(a.Target.SessionId, again.Target.SessionId);
-        var previous = (await _play.GetItemsAsync("game", again.Target)).Items;
+        Assert.Null(await _play.GetLatestTextAsync("game", again.Target));
+        var previous = await _store.ReadRecordForTestAsync(again.Target.HistoryRoot);
         Assert.Equal(new[] { "a before checkout", "accepted A before checkout" }, previous.Select(x => x.RawText));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.SetSpeakerAsync("game", a.Target, previous[0], "still stale"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.GetLatestTextAsync("game", a.Target));
         oldConnection("late a after reentry");
         _host.FreezeOutput()("a second session");
         await _capture.FlushPendingAsync();
-        var items = (await _play.GetItemsAsync("game", again.Target)).Items;
+        var items = await _store.ReadRecordForTestAsync(again.Target.HistoryRoot);
+        Assert.Equal("a second session", (await _play.GetLatestTextAsync("game", again.Target))?.Text);
         Assert.Equal(new[] { "a before checkout", "accepted A before checkout", "a second session" }, items.Select(x => x.RawText));
         Assert.Null(items[0].Speaker);
     }
@@ -199,7 +142,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.Equal("first", firstRecording.GameId);
         Assert.Equal(first.Id, firstRecording.Target.ProfileId);
 
-        await _play.FinishAsync("first", firstRecording.Target);
+        await _capture.FinishAsync();
         var stillPlaying = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
         Assert.False(stillPlaying.Recording);
         Assert.Null(stillPlaying.Target.SessionId);
@@ -221,7 +164,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.Equal("second", (await _play.GetCurrentStateAsync())!.GameId);
         await _capture.ClearPlayTargetAsync("second");
         Assert.Null(await _play.GetCurrentStateAsync());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.GetItemsAsync("second", switched.Target));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.GetLatestTextAsync("second", switched.Target));
     }
 
     // @test-value v2
@@ -252,7 +195,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         var recording = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
         Assert.True(recording.Recording);
         Assert.NotNull(recording.Target.SessionId);
-        await _play.FinishAsync("game", recording.Target);
+        await _capture.FinishAsync();
 
         await PrepareAndConnectAsync("other");
         var otherTrial = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
@@ -372,7 +315,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         await _capture.ConfirmProcessAsync();
         var first = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
         _host.DeferDisconnect = true;
-        await _play.FinishAsync("game", first.Target);
+        await _capture.FinishAsync();
         var stopped = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
         await _play.StartAsync("game", stopped.Target);
         var reopened = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
@@ -422,100 +365,11 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.Equal(a.Target.ProfileId, again.Target.ProfileId);
         Assert.Null(again.Target.SessionId);
         Assert.NotEqual(a.Target.ScopeVersion, again.Target.ScopeVersion);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.GetItemsAsync("game", a.Target));
-        Assert.Empty((await _play.GetItemsAsync("game", again.Target)).Items);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.GetLatestTextAsync("game", a.Target));
+        Assert.Null(await _play.GetLatestTextAsync("game", again.Target));
 
         await exit.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Null(await _play.GetCurrentStateAsync().WaitAsync(TimeSpan.FromSeconds(5)));
-    }
-
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "HEAD不明時もPCの明示固定履歴は所有が一致する指定範囲だけ操作でき、現在追従や他作品の範囲は書けない"
-    // oracle = { type = "contract", ref = "WithMate Session Graph play-recording-web / scenario-branch-native-history-selection; scenario-branch-desktop-history-tokens" }
-    // fault = "固定根を現在枝や親根に置換する、HEAD不明時に追従を親へフォールバックする、または他作品の枝を許す"
-    // observable = "追従と他作品の操作拒否、固定操作で指定した記録根だけのSQLite保存結果、親と別枝の未更新"
-    // observation_boundary = "component-behavior"
-    // scope = "desktop-only fixed record mutation versus following mode with detached HEAD"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task DesktopFixedHistoryRequiresOwnershipAndDoesNotFallBackToCurrentRoot()
-    {
-        var repo = Directory.CreateDirectory(Path.Combine(_directory.FullName, "repo")).FullName;
-        await RunGitAsync(repo, "init", "--initial-branch=a");
-        await RunGitAsync(repo, "commit", "--allow-empty", "-m", "initial");
-        await RunGitAsync(repo, "branch", "b");
-        await RunGitAsync(repo, "switch", "--detach");
-        var profile = await AddGameAsync("game", repo);
-        var a = await AddGameAsync("root-a");
-        var b = await AddGameAsync("root-b");
-        var other = await AddGameAsync("other");
-        var orphan = await AddGameAsync("orphan");
-        await _store.DeleteAsync("orphan");
-        Assert.Null((await _store.GetCaptureProfilesAsync()).Single(x => x.Id == orphan.Id).GameId);
-
-        var following = PlayRecordingOperations.DesktopHistoryTarget(_capture.Snapshot, "game", profile.Id);
-        var fixedBranch = PlayRecordingOperations.DesktopHistoryTarget(_capture.Snapshot, profile.Id, a.Id);
-        var otherOwner = PlayRecordingOperations.DesktopHistoryTarget(_capture.Snapshot, other.Id, a.Id);
-        var fixedOrphan = PlayRecordingOperations.DesktopHistoryTarget(_capture.Snapshot, orphan.Id, orphan.Id);
-        async Task RecordChangeAsync(long root)
-        {
-            var session = await _store.BeginCaptureSessionAsync(root);
-            await _store.AppendCaptureAsync(session, new(1, DateTimeOffset.UtcNow,
-                new(0, 100, 200, 0, "body-hook", "body"), "fixed history", CaptureRole.Body, null), new());
-            await _store.EndCaptureSessionAsync(session);
-        }
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.RunDesktopHistoryAsync(following, RecordChangeAsync));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _play.RunDesktopHistoryAsync(otherOwner, RecordChangeAsync));
-        await _play.RunDesktopHistoryAsync(fixedBranch, RecordChangeAsync);
-        Assert.Equal("fixed history", Assert.Single(await _store.GetGameCaptureItemsAsync(a.Id)).RawText);
-        await _play.RunDesktopHistoryAsync(fixedOrphan, RecordChangeAsync);
-        Assert.Single(await _store.GetGameCaptureItemsAsync(orphan.Id));
-        await RunGitAsync(repo, "switch", "b");
-        await _play.RunDesktopHistoryAsync(fixedBranch, RecordChangeAsync);
-        Assert.Equal(2, (await _store.GetGameCaptureItemsAsync(a.Id)).Count);
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id));
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(b.Id));
-    }
-
-    /// <summary>
-    /// PCの区間変更は成功時だけWebの既存の操作版を進める。削除後は同じ記録先の未登録一覧で本文を読める。
-    /// </summary>
-    [Fact]
-    public async Task DesktopRangeWritesAdvanceWebVersionAfterSuccessWithoutChangingRecordingTarget()
-    {
-        var profile = await AddGameAsync("game");
-        Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
-        var session = await _store.BeginCaptureSessionAsync(profile.Id);
-        await _store.AppendCaptureAsync(session, new(1, DateTimeOffset.UtcNow,
-            new(0, 100, 200, 0, "body-hook", "body"), "区間内の合成本文", CaptureRole.Body), new());
-        await _store.EndCaptureSessionAsync(session);
-        var item = Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id));
-        var range = await _store.SaveCaptureRangeAsync(profile.Id, "変更前", item.StartPosition, item.EndPosition);
-        var before = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync()).Target;
-        PlayRecordingTarget Desktop() => PlayRecordingOperations.DesktopHistoryTarget(_capture.Snapshot, "game", profile.Id);
-
-        // 失敗した名前を保存できたように扱わず、Webの再取得も予約しない。
-        await Assert.ThrowsAsync<ArgumentException>(() => _play.RunDesktopHistoryAsync(Desktop(),
-            root => _store.UpdateCaptureRangeAsync(root, range, "", []), updatesRanges: true));
-        Assert.Equal(before, Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync()).Target);
-
-        // 改名では区間の所属はそのまま。削除では区間だけがなくなり、同じ本文が未登録に戻る。
-        await _play.RunDesktopHistoryAsync(Desktop(),
-            root => _store.UpdateCaptureRangeAsync(root, range, "変更後", []), updatesRanges: true);
-        var renamed = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync()).Target;
-        Assert.Equal(before.Version + 1, renamed.Version);
-        Assert.Equal("変更後", Assert.Single(await _play.GetRangesAsync("game", renamed)).Name);
-        Assert.Empty((await _play.GetItemsAsync("game", renamed, unregisteredOnly: true)).Items);
-        await _play.RunDesktopHistoryAsync(Desktop(),
-            root => _store.DeleteCaptureRangeAsync(root, range), updatesRanges: true);
-        var deleted = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync()).Target;
-        Assert.Equal(renamed.Version + 1, deleted.Version);
-        Assert.Equal((before.ProfileId, before.ScopeVersion, before.SessionId), (deleted.ProfileId, deleted.ScopeVersion, deleted.SessionId));
-        Assert.Empty(await _play.GetRangesAsync("game", deleted));
-        Assert.Equal(item, Assert.Single((await _play.GetItemsAsync("game", deleted, unregisteredOnly: true)).Items));
     }
 
     [Fact]
@@ -525,7 +379,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.False(profile.Enabled);
         Assert.False(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
         Assert.Null(_host.ConnectedProcessId);
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id));
+        Assert.Empty(await _store.ReadRecordForTestAsync(profile.Id));
 
         await _store.SaveCaptureProfileAsync(profile with { Enabled = true, BodyExecutablePath = Environment.ProcessPath });
         Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
@@ -539,13 +393,13 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         competing("「別の出力元の一行目。」");
         competing("「別の出力元の二行目。」");
         Assert.Empty(_capture.Snapshot.PreviewItems);
-        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id));
+        Assert.Empty(await _store.ReadRecordForTestAsync(profile.Id));
 
         await _capture.SaveRulesAsync(BodyRules);
         await _capture.ConfirmProcessAsync();
         body("「確定したあとの合成セリフ。」");
         await _capture.FlushPendingAsync();
-        Assert.Equal("「確定したあとの合成セリフ。」", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id)).Text);
+        Assert.Equal("「確定したあとの合成セリフ。」", Assert.Single(await _store.ReadRecordForTestAsync(profile.Id)).Text);
         await _capture.FinishAsync();
 
         Assert.False(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));

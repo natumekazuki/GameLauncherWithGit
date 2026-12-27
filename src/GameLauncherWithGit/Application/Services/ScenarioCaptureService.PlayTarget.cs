@@ -30,12 +30,6 @@ public sealed partial class ScenarioCaptureService
 
     internal bool UsesPcPlayTarget => _recordTargets is not null;
 
-    internal Task<bool> OwnsDesktopRecordAsync(string gameId, long recordId) =>
-        _recordTargets?.OwnsRecordAsync(gameId, recordId) ?? Task.FromResult(false);
-
-    internal Task<bool> OwnsDesktopRecordAsync(long profileId, long recordId) =>
-        _recordTargets?.OwnsRecordAsync(profileId, recordId) ?? Task.FromResult(false);
-
     internal (CaptureProfile? Profile, long? RecordId, long ScopeVersion) CurrentPlayTarget
     {
         get { lock (_gate) return (_playProfile, CurrentPlayRecordId, _playEpoch); }
@@ -385,6 +379,6 @@ public sealed partial class ScenarioCaptureService
             if (await FinishCoreAsync(requireDrain: true)) _continuation = continuation;
         }
         else await FinishCoreAsync();
-        lock (_gate) { _session = null; _lastBodyPosition = null; _rangeStart = null; }
+        lock (_gate) { _session = null; _lastBodyPosition = null; }
     }
 }

@@ -1,5 +1,4 @@
 using GameLauncherWithGit.Application.Models;
-using System.Text;
 using System.Globalization;
 
 namespace GameLauncherWithGit.Application.Services;
@@ -235,18 +234,4 @@ public static class ScenarioTextProcessor
         }
     }
 
-    public static string FormatTxt(IEnumerable<CaptureTextItem> items)
-    {
-        var output = new StringBuilder();
-        foreach (var item in items)
-        {
-            if (output.Length > 0) output.AppendLine();
-            var label = item.LabelName ?? "未判定";
-            if (item.Kind == CaptureKind.Dialogue || (item.Kind is null && item.Speaker is not null))
-                output.Append('[').Append(label).Append('：').Append(item.Speaker ?? "話者未確定").AppendLine("]");
-            else output.Append('[').Append(label).AppendLine("]");
-            output.AppendLine(item.Text);
-        }
-        return output.ToString();
-    }
 }
