@@ -172,8 +172,10 @@ public sealed partial class PlayRecordingOperations(ScenarioCaptureService captu
         }
     });
 
-    public Task PauseAsync(string gameId, PlayRecordingTarget expected) => ForGameAsync(gameId, expected, () => PauseCore(expected, true));
-    public Task ResumeAsync(string gameId, PlayRecordingTarget expected) => ForGameAsync(gameId, expected, () => PauseCore(expected, false));
+    public Task PauseAsync(string gameId, PlayRecordingTarget expected, Func<bool>? isAllowed = null) =>
+        ForGameAsync(gameId, expected, () => PauseCore(expected, true, isAllowed));
+    public Task ResumeAsync(string gameId, PlayRecordingTarget expected, Func<bool>? isAllowed = null) =>
+        ForGameAsync(gameId, expected, () => PauseCore(expected, false, isAllowed));
     public Task FinishAsync(string gameId, PlayRecordingTarget expected) => ForGameAsync(gameId, expected, () =>
     {
         RequireFormal(expected);
@@ -186,9 +188,15 @@ public sealed partial class PlayRecordingOperations(ScenarioCaptureService captu
         if (!state.Formal || state.RecordId != expected.HistoryRoot || state.SessionId != expected.SessionId) throw Stale();
     }
 
-    private Task PauseCore(PlayRecordingTarget expected, bool pause)
+    private static void RequireRemoteConnection(Func<bool>? isAllowed)
+    {
+        if (isAllowed?.Invoke() == false) throw new InvalidOperationException("記録Webの接続が変わりました。");
+    }
+
+    private Task PauseCore(PlayRecordingTarget expected, bool pause, Func<bool>? isAllowed = null)
     {
         RequireFormal(expected);
+        RequireRemoteConnection(isAllowed);
         if (pause) capture.PauseRecording(); else capture.ResumeRecording();
         return Task.CompletedTask;
     }

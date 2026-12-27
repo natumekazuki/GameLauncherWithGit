@@ -10,6 +10,7 @@ public sealed record ScreenshotFailure(DateTimeOffset OccurredAt, string Message
 public sealed record ScreenshotSuccess(ScreenshotTarget Target, string ImageId, DateTimeOffset OccurredAt);
 public sealed record PlayRecordingScreenshot(string ImageId, int Width, int Height, DateTimeOffset CapturedAt);
 public sealed record PlayRecordingScreenshotResult(CaptureEventKey Event, string? ImageId);
+internal sealed record FrozenBookmark(ScreenshotTarget Target, int ProcessId, long PlayEpoch, DateTimeOffset MarkedAt);
 public sealed record ScreenshotStatus(string Status, bool Busy, bool Registered, ScreenshotHotkey Hotkey,
     CaptureWindow? Window, bool ManualWindow, long SavedCount, ScreenshotFailure? LastFailure = null)
 {
@@ -178,7 +179,7 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
 
     private async Task CaptureAsync(long? expectedProfile, long? expectedSession)
     {
-        try { await MarkAsync(expectedProfile, expectedSession); }
+        try { await MarkAsync(FreezeBookmark(expectedProfile, expectedSession)); }
         catch (ObjectDisposedException) { }
         catch (Exception ex)
         {
@@ -187,16 +188,21 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
         }
     }
 
-    internal Task<PlayRecordingScreenshotResult> MarkAsync(long? expectedProfile, long? expectedSession)
+    internal FrozenBookmark FreezeBookmark(long? expectedRecord, long? expectedSession)
+    {
+        var (target, processId, playEpoch) = _capture.FreezeScreenshotPlayTarget();
+        if (expectedRecord is not null && (target.CaptureGameId != expectedRecord || target.Event.SessionId != expectedSession))
+            throw new InvalidOperationException("記録対象が変わりました。");
+        return new(target, processId, playEpoch, _clock.GetUtcNow());
+    }
+
+    internal Task<PlayRecordingScreenshotResult> MarkAsync(FrozenBookmark frozen)
     {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var (target, processId, playEpoch) = _capture.FreezeScreenshotPlayTarget();
-            if (expectedProfile is not null && (target.CaptureGameId != expectedProfile || target.Event.SessionId != expectedSession))
-                throw new InvalidOperationException("記録対象が変わりました。");
             var previous = _activeCapture is { IsCompleted: false } ? _activeCapture : null;
-            var mark = MarkCoreAsync(target, processId, playEpoch, previous is null, _shutdown.Token);
+            var mark = MarkCoreAsync(frozen, previous is null, _shutdown.Token);
             _activeCapture = previous is null ? ObserveCompletionAsync(mark) : Task.WhenAll(previous, ObserveCompletionAsync(mark));
             return mark;
         }
@@ -208,10 +214,9 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
         catch { /* The caller receives the failure; shutdown waits only for completion. */ }
     }
 
-    private async Task<PlayRecordingScreenshotResult> MarkCoreAsync(ScreenshotTarget target, int processId, long playEpoch,
-        bool captureImage, CancellationToken cancellationToken)
+    private async Task<PlayRecordingScreenshotResult> MarkCoreAsync(FrozenBookmark frozen, bool captureImage, CancellationToken cancellationToken)
     {
-        var markedAt = _clock.GetUtcNow();
+        var (target, processId, playEpoch, markedAt) = frozen;
         // Begin the frame before waiting for the writer, so it follows the gesture rather than disk latency.
         var frameTask = captureImage ? CaptureFrameAsync(target, processId, playEpoch, cancellationToken) : null;
         try
@@ -252,6 +257,8 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
     private async Task<ScenarioScreenshotFrame> CaptureFrameAsync(ScreenshotTarget target, int processId, long playEpoch,
         CancellationToken cancellationToken)
     {
+        if (_capture.FreezeScreenshotPlayTarget().Target != target)
+            throw new InvalidOperationException("撮影前に本文位置が変わりました。");
         CaptureWindow? window;
         lock (_gate) window = _windowSession == target.Event.SessionId && _snapshot.ManualWindow ? _snapshot.Window : null;
         if (window?.ProcessId != processId) window = null;

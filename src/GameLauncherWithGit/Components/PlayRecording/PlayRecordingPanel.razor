@@ -10,6 +10,7 @@
 @{
     var displayed = _readError ? null : _state;
     var connection = _connection;
+    var controls = (displayed?.GameId, displayed?.Target.RecordId, displayed?.Target.SessionId, displayed?.Target.ScopeVersion);
 }
 <div class="record-remote" aria-busy="@_busy" @key="_connection">
     <header>
@@ -30,7 +31,7 @@
             <button type="button" class="scenario-action" disabled="@_busy" @onclick="RefreshAsync">再読込</button>
         }
     </section>
-    <footer>
+    <footer @key="controls">
         <p role="status" class="record-remote-result">@(_error ?? _result)</p>
         <button type="button" class="scenario-action scenario-action--primary record-remote-mark"
                 disabled="@(_busy || _readError || displayed?.CanTakeScreenshot != true)"
@@ -45,7 +46,6 @@
     private readonly CancellationTokenSource _lifetime = new();
     private PlayRecordingState? _state;
     private CaptureTextItem? _latest;
-    private (long? Body, long? Speaker) _feed;
     private bool _loaded, _busy, _readError, _disposed;
     private string? _result, _error;
     private long _connection, _publication;
@@ -104,9 +104,8 @@
             var state = await Operations.GetCurrentStateAsync();
             if (!CanPublish()) return;
             var same = SameRecording(_state, state);
-            var feed = (Operations.LiveFeedVersion?.Revision, Operations.LiveFeedSpeakerVersion?.Revision);
-            var latest = same ? _latest : null;
-            if (state is { GameId.Length: > 0, Target.RecordId: not null } current && (!same || !_loaded || _readError || _feed != feed))
+            CaptureTextItem? latest = null;
+            if (state is { GameId.Length: > 0, Target.RecordId: not null } current)
             {
                 latest = (await Operations.GetItemsAsync(current.GameId, current.Target, limit: 1)).Items.LastOrDefault();
                 if (!CanPublish()) return;
@@ -114,7 +113,6 @@
             if (!same) _error = _result = null;
             _state = state;
             _latest = latest;
-            _feed = feed;
             _loaded = true;
             _readError = false;
         }
@@ -139,11 +137,11 @@
         {
             if (mark)
             {
-                var saved = await Operations.MarkAsync(displayed.GameId, displayed.Target);
+                var saved = await Operations.MarkAsync(displayed.GameId, displayed.Target, () => Current(connection));
                 result = saved.ImageId is null ? "★を保存・画像なし" : "★と画像を保存";
             }
-            else if (displayed.Paused) await Operations.ResumeAsync(displayed.GameId, displayed.Target);
-            else await Operations.PauseAsync(displayed.GameId, displayed.Target);
+            else if (displayed.Paused) await Operations.ResumeAsync(displayed.GameId, displayed.Target, () => Current(connection));
+            else await Operations.PauseAsync(displayed.GameId, displayed.Target, () => Current(connection));
         }
         catch (Exception ex)
         {
