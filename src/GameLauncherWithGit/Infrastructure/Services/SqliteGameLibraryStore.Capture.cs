@@ -306,13 +306,17 @@ public sealed partial class SqliteGameLibraryStore
         finally { Interlocked.Decrement(ref _captureWritesPending); }
     }
 
-    private const string CaptureItemQuery = """
-        SELECT i.Id,i.SessionId,i.ReceiveSequence,e.ReceivedAt,e.RawText,i.StartUtf16,i.LengthUtf16,
+    private const string CaptureItemColumns = """
+        i.Id,i.SessionId,i.ReceiveSequence,e.ReceivedAt,e.RawText,i.StartUtf16,i.LengthUtf16,
         l.Id,l.Name,l.Kind,CASE WHEN l.Kind=1 THEN NULL WHEN i.HasManualSpeaker=1 THEN i.ManualSpeakerText ELSE i.AutoSpeakerText END AS Speaker,
         i.HasManualLabel,i.HasManualSpeaker,e.HasManualBoundaries
+        """;
+    private const string CaptureItemSource = """
+
         FROM CaptureItems i JOIN CaptureEvents e ON e.SessionId=i.SessionId AND e.ReceiveSequence=i.ReceiveSequence
         LEFT JOIN CaptureLabels l ON l.Id=CASE WHEN i.HasManualLabel=1 THEN i.ManualLabelId ELSE i.AutoLabelId END
         """;
+    private const string CaptureItemQuery = "SELECT " + CaptureItemColumns + CaptureItemSource;
 
     private static CaptureTextItem ReadCaptureItem(SqliteDataReader r) => new(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2),
         DateTimeOffset.Parse(r.GetString(3)), r.GetString(4), r.GetInt32(5), r.GetInt32(6),

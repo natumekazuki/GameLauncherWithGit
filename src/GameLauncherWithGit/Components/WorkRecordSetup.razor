@@ -1,0 +1,183 @@
+@using GameLauncherWithGit.Application.Services
+@inject IScenarioCaptureStore Store
+@inject ScenarioCaptureService CaptureService
+@inject PlayRecordingOperations Recording
+
+<div class="work-record-setup">
+    <label><input type="checkbox" checked="@(Profile?.Enabled == true)" disabled="@Busy" @onchange="SetEnabledAsync" /> 次回起動時に記録</label>
+
+    @if (Profile?.Enabled == true)
+    {
+        @if (InPreview)
+        {
+            <section class="work-record-setup-preview" aria-label="取得プレビュー">
+                <h3>プレビュー</h3>
+                @foreach (var item in Snapshot.PreviewItems.TakeLast(6))
+                {
+                    <p><strong>@(item.Speaker ?? (item.Kind == CaptureKind.Narration ? "地の文" : "話者未確定"))</strong> @item.Text</p>
+                }
+                @if (Snapshot.PreviewItems.Length == 0)
+                {
+                    <p role="status">@((Snapshot.Candidates.Length == 0) ? "本文待ち" : "本文の取得元を選択")</p>
+                }
+                <button type="button" class="launch-button" data-dialog-initial
+                        disabled="@(Busy || !Snapshot.Candidates.Any(candidate => candidate.Role == CaptureRole.Body))"
+                        @onclick="ConfirmAsync">確定して記録</button>
+            </section>
+        }
+        @if (Ours && (Snapshot.Recording || Snapshot.Paused))
+        {
+            <button type="button" class="secondary-button" disabled="@Busy" @onclick="TogglePauseAsync">@(Snapshot.Paused ? "再開" : "一時停止")</button>
+        }
+        <details open="@(!InPreview && !Snapshot.Recording && !Snapshot.Paused)">
+            <summary>ゲーム本体</summary>
+            <div class="work-record-setup-controls">
+                <select aria-label="ゲーム本体" @bind="_process" disabled="@Busy">
+                    <option value="0">選択してください</option>
+                    @foreach (var candidate in _processes)
+                    {
+                        <option value="@candidate.Id">@(string.IsNullOrEmpty(candidate.WindowTitle) ? candidate.Name : candidate.WindowTitle)</option>
+                    }
+                </select>
+                <button type="button" class="secondary-button" @onclick="RefreshProcesses" disabled="@Busy">更新</button>
+                <button type="button" class="secondary-button" disabled="@(Busy || _process == 0)" @onclick="ConnectAsync">試接続</button>
+            </div>
+        </details>
+        @if (Snapshot.Profile is { } live && Ours && Snapshot.Connected)
+        {
+            <details>
+                <summary>取得元</summary>
+                @foreach (var candidate in Snapshot.Candidates.Where(x => x.Samples.Length > 0))
+                {
+                    <div class="work-record-setup-source" @key="candidate.Source.Key">
+                        <span title="@candidate.Source.HookName">@candidate.Samples[^1].Text</span>
+                        <select aria-label="@($"{candidate.Source.HookName} の取得用途")" value="@GetUse(candidate)" disabled="@Busy"
+                                @onchange="e => SetSourceAsync(candidate, e.Value?.ToString())">
+                            <option value="none">使用しない</option>
+                            <option value="body">本文</option>
+                            <option value="dialogue">セリフ</option>
+                            <option value="narration">地の文</option>
+                            <option value="name">話者名</option>
+                        </select>
+                    </div>
+                }
+            </details>
+        }
+        @if (Profile is { } settings)
+        {
+            var rules = Ours && Snapshot.Profile is { } current ? current.Rules : settings.Rules;
+            <details>
+                <summary>判定設定</summary>
+                <div class="work-record-setup-rules">
+                    <label><input type="checkbox" checked="@rules.SplitDialogue" disabled="@Busy" @onchange="e => SaveRulesAsync(rules with { SplitDialogue = e.Value is true })" /> 「…」はセリフ</label>
+                    <label><input type="checkbox" checked="@rules.OutsideIsNarration" disabled="@(Busy || !rules.SplitDialogue)" @onchange="e => SaveRulesAsync(rules with { OutsideIsNarration = e.Value is true })" /> 括弧の外は地の文</label>
+                    <label><input type="checkbox" checked="@rules.SpeakerBeforeDialogue" disabled="@(Busy || !rules.SplitDialogue)" @onchange="e => SaveRulesAsync(rules with { SpeakerBeforeDialogue = e.Value is true })" /> 「…」の直前は話者名</label>
+                </div>
+            </details>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string GameId { get; set; } = "";
+    [Parameter, EditorRequired] public CaptureSnapshot Snapshot { get; set; } = new();
+    [Parameter] public CaptureProfile? Profile { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter, EditorRequired] public Func<Func<Task>, Task> Run { get; set; } = default!;
+    [Parameter, EditorRequired] public Action Finish { get; set; } = default!;
+    private IReadOnlyList<CaptureProcess> _processes = [];
+    private IReadOnlyList<CaptureLabel> _labels = [];
+    private long? _loadedLabels;
+    private int _process;
+    private bool Ours => Snapshot.Profile?.GameId == GameId;
+    private bool InPreview => Ours && Snapshot.Connected && Snapshot.Preview;
+
+    protected override void OnInitialized() => RefreshProcesses();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Profile is { } profile && _loadedLabels != profile.Id)
+        {
+            _loadedLabels = profile.Id;
+            _labels = await Store.GetCaptureLabelsAsync(profile.Id);
+        }
+    }
+
+    private void RefreshProcesses()
+    {
+        _processes = CaptureService.GetProcesses().OrderByDescending(p => !string.IsNullOrEmpty(p.WindowTitle)).ToArray();
+        if (!_processes.Any(p => p.Id == _process))
+            _process = Snapshot.Process?.Id ?? 0;
+    }
+
+    private Task SetEnabledAsync(ChangeEventArgs value) => Run(async () =>
+    {
+        var profile = await Store.GetOrCreateCaptureProfileAsync(GameId);
+        await Store.SaveCaptureProfileAsync(profile with { Enabled = value.Value is true });
+    });
+
+    private Task ConnectAsync()
+    {
+        var id = _process;
+        return Run(async () =>
+        {
+            await CaptureService.PreparePlayTargetAsync(GameId);
+            var snapshot = CaptureService.Snapshot;
+            if (snapshot.Profile is not { } profile || profile.GameId != GameId) throw new InvalidOperationException();
+            await Recording.ConnectDesktopAsync(PlayRecordingOperations.DesktopTarget(snapshot, profile.Id), id);
+        });
+    }
+
+    private Task ConfirmAsync()
+    {
+        var target = Target();
+        return Run(async () =>
+        {
+            await Recording.ConfirmDesktopAsync(target);
+            Finish();
+        });
+    }
+
+    private Task TogglePauseAsync()
+    {
+        var pause = !Snapshot.Paused;
+        var target = Target();
+        return Run(() => Recording.PauseDesktopAsync(target, pause));
+    }
+
+    private string GetUse(CaptureCandidate candidate) => candidate.Role switch
+    {
+        CaptureRole.Name => "name",
+        CaptureRole.Body => _labels.FirstOrDefault(x => x.Id == candidate.LabelId)?.Kind switch
+        { CaptureKind.Dialogue => "dialogue", CaptureKind.Narration => "narration", _ => "body" },
+        _ => "none"
+    };
+
+    private Task SetSourceAsync(CaptureCandidate candidate, string? use)
+    {
+        if (Snapshot.Profile is not { } profile || !Ours) return Task.CompletedTask;
+        var source = candidate.Source;
+        var role = use == "name" ? CaptureRole.Name : use is "body" or "dialogue" or "narration" ? CaptureRole.Body : CaptureRole.None;
+        var label = use is "dialogue" or "narration" ? _labels.FirstOrDefault(x => x.Kind == (use == "dialogue" ? CaptureKind.Dialogue : CaptureKind.Narration))?.Id : null;
+        var choices = profile.Rules.Selections.Where(x => !x.Matches(source)).Append(
+            new(source.HookCode, source.HookName, source.Context, source.Context2, role, label)).ToArray();
+        return SaveRulesAsync(profile.Rules with { Selections = choices }, source);
+    }
+
+    private Task SaveRulesAsync(CaptureRules rules, CaptureSource? source = null)
+    {
+        if (Ours)
+        {
+            var target = Target();
+            return Run(() => Recording.SaveDesktopRulesAsync(target, rules, source));
+        }
+        return Run(async () =>
+        {
+            var profile = await Store.GetOrCreateCaptureProfileAsync(GameId);
+            await Store.SaveCaptureProfileAsync(profile with { Rules = rules });
+        });
+    }
+
+    private PlayRecordingTarget Target() => PlayRecordingOperations.DesktopTarget(Snapshot,
+        Snapshot.Profile?.GameId == GameId ? Snapshot.Profile.Id : 0);
+}

@@ -285,7 +285,7 @@
                 <button type="button" class="launch-button home-labeled-action" @onclick="() => LaunchAsync(selected)"
                         title="@GetLaunchButtonTitle(selected)" disabled="@IsLaunchDisabled(selected)"
                         aria-disabled="@(_isLaunching ? "true" : null)"><CaptureIcon Name="Play" /> 起動する</button>
-                <a class="secondary-button home-labeled-action" href="@GetScenarioUrl(selected.Id)"><CaptureIcon Name="History" /> シナリオを見る</a>
+                <a class="secondary-button home-labeled-action" href="@GetScenarioUrl(selected.Id)"><CaptureIcon Name="History" /> 記録を見る</a>
                 <button type="button" class="secondary-button" @onclick="() => OpenEditEditor(selected)"
                         disabled="@(!HasLoadedSaveLinks(selected.Id))">ゲーム設定</button>
                 <button type="button" class="secondary-button" data-dialog-dismiss @onclick="CloseGameDetails">閉じる</button>
@@ -4037,8 +4037,11 @@
     /// <summary>Reports live capture for this registration only, independent of its next-launch preference.</summary>
     private static string GetCurrentRecordingLabel(CaptureSnapshot capture, string gameId) =>
         !string.Equals(capture.Profile?.GameId, gameId, StringComparison.OrdinalIgnoreCase) ? "記録していません"
+            : capture.Status.Contains("失敗", StringComparison.Ordinal) || capture.Status.Contains("切断", StringComparison.Ordinal) ? "記録の再試行が必要"
             : capture.Recording ? "記録中"
             : capture.Paused ? "一時停止"
+            : capture.Preview && capture.Connected ? "プレビューを確認"
+            : capture.Connecting || capture.NeedsProcess ? "記録の準備中"
             : "記録していません";
 
     private GameCardItem? GetSelectedGame() => _selectedGameId is null
