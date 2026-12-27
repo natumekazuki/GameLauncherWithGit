@@ -8,14 +8,12 @@ namespace GameLauncherWithGit.Application.Services;
 public sealed record ScreenshotFailure(DateTimeOffset OccurredAt, string Message);
 /// <summary>The result of a committed image, tied to its frozen recording event.</summary>
 public sealed record ScreenshotSuccess(ScreenshotTarget Target, string ImageId, DateTimeOffset OccurredAt);
-public sealed record PlayRecordingScreenshot(string ImageId, int Width, int Height, DateTimeOffset CapturedAt);
 public sealed record PlayRecordingScreenshotResult(CaptureEventKey Event, string? ImageId);
 internal sealed record FrozenBookmark(ScreenshotTarget Target, int ProcessId, long PlayEpoch, DateTimeOffset MarkedAt);
 public sealed record ScreenshotStatus(string Status, bool Busy, bool Registered, ScreenshotHotkey Hotkey,
     CaptureWindow? Window, bool ManualWindow, long SavedCount, ScreenshotFailure? LastFailure = null)
 {
     public ScreenshotSuccess? LastSuccess { get; init; }
-    internal long AttachmentRevision { get; init; }
 }
 
 public sealed class ScenarioScreenshotService : IAsyncDisposable
@@ -230,7 +228,7 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
                 var saved = await _store.SaveScreenshotAsync(target,
                     new(frame.Width, frame.Height, frame.PixelHash, frame.PngBytes), markedAt, cancellationToken);
                 var success = new ScreenshotSuccess(target, saved.ImageId, _clock.GetUtcNow());
-                Update(s => s with { SavedCount = s.SavedCount + 1, AttachmentRevision = s.AttachmentRevision + 1,
+                Update(s => s with { SavedCount = s.SavedCount + 1,
                     Status = "★と画像を保存しました", LastSuccess = success });
                 return new(target.Event, saved.ImageId);
             }
@@ -278,42 +276,6 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         return frame;
     }
-
-    internal Task<IReadOnlyList<ScenarioScreenshotEventMetadata>> GetFlowRangeAttachmentsAsync(long profileId,
-        IReadOnlyCollection<CaptureEventKey> events) => _store.GetEventScreenshotMetadataAsync(profileId, events);
-
-    internal async Task<IReadOnlyList<PlayRecordingScreenshot>> GetPlayScreenshotsAsync(long profileId, CaptureEventKey key)
-    {
-        try
-        {
-            return (await _store.GetEventScreenshotsAsync(profileId, key))
-                .Select(x => new PlayRecordingScreenshot(x.ImageId, x.Width, x.Height, x.CapturedAt)).ToArray();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Play screenshot metadata could not be read. profile={Profile} session={Session}", profileId, key.SessionId);
-            throw new InvalidOperationException("選択した本文の画像情報を読み込めませんでした。");
-        }
-    }
-
-    internal async Task<byte[]> ReadPlayScreenshotAsync(long profileId, CaptureEventKey key, string imageId)
-    {
-        try { return await _store.ReadEventScreenshotPngAsync(profileId, key, imageId); }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Play screenshot could not be read. profile={Profile} session={Session}", profileId, key.SessionId);
-            throw new InvalidOperationException("選択した本文の画像を読み込めませんでした。");
-        }
-    }
-
-    /// <summary>PC限定の添付解除が確定した後に、画像件数のキャッシュを無効にする。</summary>
-    internal void NotifyAttachmentDeleted(long recordId, CaptureEventKey key, ScenarioScreenshotReference attachment) =>
-        Update(s => s with
-        {
-            AttachmentRevision = s.AttachmentRevision + 1,
-            LastSuccess = s.LastSuccess is { } last && last.Target.CaptureGameId == recordId && last.Target.Event == key &&
-                last.ImageId == attachment.ImageId ? null : s.LastSuccess
-        });
 
     private void Update(Func<ScreenshotStatus, ScreenshotStatus> update)
     {

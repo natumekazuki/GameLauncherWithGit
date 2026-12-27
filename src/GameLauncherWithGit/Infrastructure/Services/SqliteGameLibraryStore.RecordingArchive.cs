@@ -92,7 +92,7 @@ public sealed partial class SqliteGameLibraryStore
         var names = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var record in records.Order())
         {
-            var items = await ReadCaptureExportItemsAsync(connection, transaction, record, new(), []);
+            var items = await ReadRecordItemsAsync(connection, transaction, record, cancellationToken);
             var evidence = await ReadScenarioEvidenceAsync(connection, transaction, record, items, cancellationToken);
             var recordId = FormatScenarioId(record);
             versions.Add(new(recordId, evidence.Version.Revision, evidence.Version.MatchingRevision, evidence.MatchingComplete));

@@ -46,25 +46,8 @@ public sealed record CapturePosition(long SessionId, long Sequence, int Offset) 
         : SessionId != other.SessionId ? SessionId.CompareTo(other.SessionId)
         : Sequence != other.Sequence ? Sequence.CompareTo(other.Sequence) : Offset.CompareTo(other.Offset);
 }
-public sealed record CaptureRange(long Id, long CaptureGameId, string Name, CapturePosition Start, CapturePosition End)
-{
-    public string[] Tags { get; init; } = [];
-    internal bool Intersects(CapturePosition start, CapturePosition end) =>
-        Start.CompareTo(end) < 0 && End.CompareTo(start) > 0;
-}
-internal sealed class CaptureRangeConflictException(string message) : InvalidOperationException(message);
-public sealed record CaptureRangeSelection(long CaptureGameId, CapturePosition Start, CapturePosition End)
-{
-    internal bool FromFlowSource { get; init; }
-}
 public sealed record CaptureEventKey(long SessionId, long Sequence);
 public sealed record CaptureBookmark(CaptureEventKey Event, DateTimeOffset MarkedAt);
-public sealed record CaptureDeletionTarget(CaptureEventKey Key, string RawText, int ItemCount);
-/// <summary>Identifies one displayed row. A range view may clip its UTF-16 start and end within the saved item.</summary>
-public sealed record CaptureOccurrenceDeletionRequest(long ItemId, CapturePosition Start, CapturePosition End);
-/// <summary>The canonical saved item and recording root frozen for confirmation, not an entire received event.</summary>
-public sealed record CaptureOccurrenceDeletionTarget(long RecordId, CaptureTextItem Item);
-public sealed record CaptureHistoryCounts(int Items, int Events, int Ranges);
 public sealed record CaptureTextItem(long Id, long SessionId, long Sequence, DateTimeOffset ReceivedAt,
     string RawText, int Start, int Length, long? LabelId, string? LabelName, CaptureKind? Kind,
     string? Speaker, bool ManualLabel, bool ManualSpeaker, bool ManualBoundaries)
@@ -112,7 +95,4 @@ public sealed record CaptureSnapshot
     public long Lost { get; init; }
     public CaptureCandidate[] Candidates { get; init; } = [];
     public CaptureTextItem[] PreviewItems { get; init; } = [];
-    public CapturePosition? RangeStart { get; init; }
-    internal bool RangeCanStart { get; init; }
-    internal bool RangeCanEnd { get; init; }
 }

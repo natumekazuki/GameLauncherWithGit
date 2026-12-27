@@ -103,8 +103,6 @@ public sealed partial class SqliteGameLibraryStore
         await command.ExecuteNonQueryAsync(cancellationToken);
         // These are material metadata, not inputs to sequence matching.
         foreach (var (table, owner) in new[] {
-            ("CaptureRanges", "{row}.CaptureGameId"),
-            ("CaptureRangeTags", "(SELECT CaptureGameId FROM CaptureRanges WHERE Id={row}.RangeId)"),
             ("CaptureEventImages", "(SELECT CaptureGameId FROM CaptureSessions WHERE Id={row}.SessionId)") })
         {
             foreach (var action in new[] { "INSERT", "UPDATE", "DELETE" })
@@ -239,12 +237,16 @@ public sealed partial class SqliteGameLibraryStore
         public long? ActiveRangeId { get; set; }
         public List<MatchCandidate> Candidates { get; set; } = [];
     }
-    private sealed record IndexedText(CaptureTextItem Item, int Ordinal, long CanonicalId, string? GroupSpeaker);
+    private sealed record IndexedText(CaptureTextItem Item, int Ordinal, long CanonicalId, string? GroupSpeaker, long Gap);
+    private const string LatestGap = """
+        COALESCE((SELECT MAX(g.ReceiveSequence) FROM CaptureDiscontinuities g
+            WHERE g.SessionId=i.SessionId AND g.ReceiveSequence<=i.ReceiveSequence),0)
+        """;
 
     private static async Task<IndexedText?> ReadIndexedTextAsync(SqliteConnection connection, SqliteTransaction transaction, long session, int ordinal)
     {
         await using var command = CaptureCommand(connection, transaction,
-            CaptureItemQuery.Replace("SELECT i.Id", "SELECT idx.Ordinal,idx.CanonicalItemId,root.GroupSpeaker,i.Id") +
+            "SELECT idx.Ordinal,idx.CanonicalItemId,root.GroupSpeaker," + CaptureItemColumns + "," + LatestGap + CaptureItemSource +
             " JOIN ScenarioSequenceIndex idx ON idx.ItemId=i.Id JOIN ScenarioSequenceIndex root ON root.ItemId=idx.CanonicalItemId" +
             " WHERE idx.SessionId=$session AND idx.Ordinal=$ordinal", ("$session", session), ("$ordinal", ordinal));
         await using var reader = await command.ExecuteReaderAsync();
@@ -254,7 +256,7 @@ public sealed partial class SqliteGameLibraryStore
             reader.IsDBNull(10) ? null : reader.GetInt64(10), reader.IsDBNull(11) ? null : reader.GetString(11),
             reader.IsDBNull(12) ? null : (CaptureKind)reader.GetInt32(12), reader.IsDBNull(13) ? null : reader.GetString(13),
             reader.GetBoolean(14), reader.GetBoolean(15), reader.GetBoolean(16));
-        return new(item, reader.GetInt32(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2));
+        return new(item, reader.GetInt32(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt64(17));
     }
 
     private static bool Matchable(CaptureTextItem item) => item.Kind is CaptureKind.Dialogue or CaptureKind.Narration;
@@ -334,10 +336,18 @@ public sealed partial class SqliteGameLibraryStore
     private static async Task IndexAndMatchAsync(SqliteConnection connection, SqliteTransaction transaction, long game, CaptureTextItem item)
     {
         int ordinal;
-        await using (var last = CaptureCommand(connection, transaction,
-            "SELECT COALESCE(MAX(Ordinal),0)+1 FROM ScenarioSequenceIndex WHERE SessionId=$session", ("$session", item.SessionId)))
-            ordinal = Convert.ToInt32(await last.ExecuteScalarAsync());
-        var current = new IndexedText(item, ordinal, item.Id, string.IsNullOrWhiteSpace(item.Speaker) ? null : item.Speaker);
+        long gap;
+        await using (var last = CaptureCommand(connection, transaction, $"""
+            SELECT (SELECT COALESCE(MAX(Ordinal),0)+1 FROM ScenarioSequenceIndex WHERE SessionId=i.SessionId),{LatestGap}
+            FROM CaptureItems i WHERE i.Id=$item
+            """, ("$item", item.Id)))
+        await using (var reader = await last.ExecuteReaderAsync())
+        {
+            await reader.ReadAsync();
+            ordinal = reader.GetInt32(0);
+            gap = reader.GetInt64(1);
+        }
+        var current = new IndexedText(item, ordinal, item.Id, string.IsNullOrWhiteSpace(item.Speaker) ? null : item.Speaker, gap);
         await using (var insert = CaptureCommand(connection, transaction, """
             INSERT INTO ScenarioSequenceIndex(ItemId,CaptureGameId,SessionId,Ordinal,CanonicalItemId,GroupSpeaker)
             VALUES($item,$game,$session,$ordinal,$item,$speaker)
@@ -346,12 +356,16 @@ public sealed partial class SqliteGameLibraryStore
         MatchProgress progress;
         await using (var find = CaptureCommand(connection, transaction, "SELECT StateJson FROM ScenarioMatchProgress WHERE SessionId=$session", ("$session", item.SessionId)))
             progress = await find.ExecuteScalarAsync() is string json ? JsonSerializer.Deserialize<MatchProgress>(json)! : new();
+        var prior = ordinal > 1 ? await ReadIndexedTextAsync(connection, transaction, item.SessionId, ordinal - 1) : null;
+        if (prior is not null && prior.Gap != current.Gap) progress = new() { SearchFloor = ordinal };
         var continued = new List<MatchCandidate>();
         foreach (var candidate in progress.Candidates)
         {
             if (candidate.SessionId == item.SessionId && candidate.Start + progress.Length >= progress.TargetStart) continue;
             var next = await ReadIndexedTextAsync(connection, transaction, candidate.SessionId, candidate.Start + progress.Length);
-            if (next is not null && SameText(current, next)) continued.Add(candidate);
+            if (next is not null && SameText(current, next)
+                && (await ReadIndexedTextAsync(connection, transaction, candidate.SessionId, candidate.Start))?.Gap == next.Gap)
+                continued.Add(candidate);
         }
         if (continued.Count > 0)
         {
@@ -364,10 +378,10 @@ public sealed partial class SqliteGameLibraryStore
         if (ordinal >= 3)
         {
             seed.Add((await ReadIndexedTextAsync(connection, transaction, item.SessionId, ordinal - 2))!);
-            seed.Add((await ReadIndexedTextAsync(connection, transaction, item.SessionId, ordinal - 1))!);
+            seed.Add(prior!);
             seed.Add(current);
         }
-        if (seed.Count == 3 && seed.All(x => Matchable(x.Item)))
+        if (seed.Count == 3 && seed.All(x => x.Gap == current.Gap && Matchable(x.Item)))
         {
             var hash = SeedHash(seed);
             await using var setHash = CaptureCommand(connection, transaction, "UPDATE ScenarioSequenceIndex SET SeedHash=$hash WHERE ItemId=$item",
@@ -415,11 +429,13 @@ public sealed partial class SqliteGameLibraryStore
                 if (progress.ActiveRangeId is null)
                 {
                     // The anchor establishes identity; extend back over short matching context too.
+                    var sourceGap = (await ReadIndexedTextAsync(connection, transaction, candidate.SessionId, candidate.Start))!.Gap;
                     while (progress.TargetStart > progress.SearchFloor && candidate.Start > 1)
                     {
                         var previous = await ReadIndexedTextAsync(connection, transaction, item.SessionId, progress.TargetStart - 1);
                         var source = await ReadIndexedTextAsync(connection, transaction, candidate.SessionId, candidate.Start - 1);
-                        if (previous is null || source is null || previous.CanonicalId != previous.Item.Id || !SameText(previous, source)
+                        if (previous is null || source is null || previous.Gap != current.Gap || source.Gap != sourceGap
+                            || previous.CanonicalId != previous.Item.Id || !SameText(previous, source)
                             || candidate.SessionId == item.SessionId && candidate.Start + progress.Length - 1 >= progress.TargetStart - 1) break;
                         progress.TargetStart--; candidate = candidate with { Start = candidate.Start - 1 }; progress.Length++;
                     }

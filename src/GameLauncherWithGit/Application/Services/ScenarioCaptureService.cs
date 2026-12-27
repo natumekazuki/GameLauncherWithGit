@@ -34,7 +34,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
     private CaptureProfile? _profile;
     private IReadOnlyList<CaptureLabel> _labels = [];
     private long? _session;
-    private CapturePosition? _lastBodyPosition, _rangeStart;
+    private CapturePosition? _lastBodyPosition;
     private Process? _body;
     private Action<CaptureSource, string>? _connectionOutput;
     private Action<uint, bool>? _connectionChanged;
@@ -53,8 +53,8 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _writerTask, _resolverTask;
     private sealed record WriteWork(long Session, CaptureReceived? Received, CaptureRules Rules, TaskCompletionSource? Barrier = null,
-        long PathEpoch = 0, long? RecordId = null, long ScopeVersion = 0);
-    private sealed record SpeakerPending(long Session, long Sequence, DateTimeOffset ReceivedAt, long? RecordId, long ScopeVersion);
+        long CaptureEpoch = 0);
+    private sealed record SpeakerPending(long Session, long Sequence, DateTimeOffset ReceivedAt);
 
     public event Action? StateChanged;
 
@@ -70,12 +70,12 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
     internal void ChangeOperationVersion() { lock (_gate) _operationVersion++; }
 
     internal (long Version, long? ProfileId, long? RecordId, long? SessionId, bool Active, bool Formal, bool Paused,
-        CapturePosition? LastBody, CapturePosition? RangeStart, bool RangeCanStart) OperationState
+        CapturePosition? LastBody) OperationState
     {
         get
         {
             lock (_gate) return (_operationVersion, _profile?.Id, ActiveRecordId, _session, _active || _finishing || _connecting,
-                HasFormalConnection, _paused, _lastBodyPosition, _rangeStart, RangeStartRejection() is null);
+                HasFormalConnection, _paused, _lastBodyPosition);
         }
     }
 
@@ -154,9 +154,6 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
                 Lost = _lost,
                 Candidates = _candidates.Values.ToArray(),
                 PreviewItems = _preview ? BuildPreviewItems() : [],
-                RangeStart = _rangeStart,
-                RangeCanStart = RangeStartRejection() is null,
-                RangeCanEnd = _rangeStart is not null && _lastBodyPosition?.CompareTo(_rangeStart) > 0
             };
         }
     }
@@ -219,7 +216,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
                 _connectionLost = false;
                 _labels = labels;
                 _sequence = _received = _saved = _lost = 0; _status = "ゲーム本体を選択してください";
-                _lastBodyPosition = null; _rangeStart = null; _preview = true; _paused = false; _process = null;
+                _lastBodyPosition = null; _preview = true; _paused = false; _process = null;
                 _speakerPending.Clear();
                 _buffer.Clear(); _candidates.Clear(); _attempted.Clear(); _currentSelections.Clear(); _bufferBytes = 0;
             }
@@ -528,6 +525,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
     private void Lose(string stage)
     {
         _lost++;
+        if (_session is not null && stage != "candidate-buffer") _pathEpoch++;
         _logger.LogWarning("Capture data was discarded. game={Game} stage={Stage}", _profile?.Id, stage);
     }
 
@@ -537,84 +535,13 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
         _attempted[received.Source.Key] = received.Sequence;
         var size = received.Text.Length * 2;
         if (_pendingBytes + size > MaxBytes || !_writes.Writer.TryWrite(new(session, received, rules,
-            PathEpoch: _pathEpoch, RecordId: ActiveRecordId, ScopeVersion: _playEpoch))) { Lose("save-queue"); return; }
+            CaptureEpoch: _pathEpoch))) { Lose("save-queue"); return; }
         _pendingBytes += size;
         if (received.Role == CaptureRole.Body && !string.IsNullOrWhiteSpace(received.Text))
         {
             var position = new CapturePosition(session, received.Sequence, received.Text.Length);
             if (_lastBodyPosition is null || position.CompareTo(_lastBodyPosition) > 0) _lastBodyPosition = position;
         }
-    }
-
-    // Evaluate under _gate for both state readers and the operation's current-state check.
-    private string? RangeStartRejection()
-    {
-        if (!HasFormalConnection) return FormalConnectionRequired;
-        if (_paused || _lastBodyPosition is null) return "取得中のゲームで区間を開始してください。";
-        if (_rangeStart is not null) return "指定中の区間を終了または取り消してください。";
-        return null;
-    }
-
-    public void StartRange()
-    {
-        lock (_gate)
-        {
-            if (RangeStartRejection() is { } message) throw new InvalidOperationException(message);
-            _rangeStart = _lastBodyPosition;
-            _operationVersion++;
-        }
-    }
-
-    internal void StartRangeFromHistory(long recordId, long? sessionId, long version, CapturePosition start,
-        IReadOnlyList<CaptureRange> ranges)
-    {
-        lock (_gate)
-        {
-            if (ActiveRecordId != recordId || _session != sessionId || _operationVersion != version)
-                throw new CaptureRangeConflictException("記録先または記録状態が変わりました。本文を選び直してください。");
-            if (RangeStartRejection() is { } message) throw new CaptureRangeConflictException(message);
-            var tail = _lastBodyPosition!;
-            if (start.CompareTo(tail) >= 0)
-                throw new CaptureRangeConflictException("現在の末尾より前の本文を選んでください。");
-            if (ranges.FirstOrDefault(range => range.Intersects(start, tail)) is { } conflict)
-                throw new CaptureRangeConflictException($"この本文から現在の末尾までに登録済みの区間「{conflict.Name}」があります。");
-            _rangeStart = start;
-            _operationVersion++;
-        }
-    }
-
-    public CaptureRangeSelection EndRange()
-    {
-        lock (_gate)
-        {
-            RequireFormalConnection();
-            if (_rangeStart is null || _lastBodyPosition is null || ActiveRecordId is not { } recordId) throw new InvalidOperationException("区間の開始を指定してください。");
-            if (_rangeStart.CompareTo(_lastBodyPosition) >= 0) throw new InvalidOperationException("開始後の本文がまだ届いていません。");
-            var selection = new CaptureRangeSelection(recordId, _rangeStart, _lastBodyPosition);
-            _rangeStart = null;
-            _operationVersion++;
-            return selection;
-        }
-    }
-
-    public void CancelRange()
-    {
-        lock (_gate) { RequireFormalConnection(); _rangeStart = null; _operationVersion++; }
-    }
-
-    public void BreakPath()
-    {
-        lock (_gate)
-        {
-            RequireFormalConnection();
-            if (_paused) throw new InvalidOperationException("記録を再開してから経路を区切ってください。");
-            _pathEpoch++;
-            _operationVersion++;
-            // Candidate backfill must not cross a user-declared path boundary.
-            _buffer.Clear(); _bufferBytes = 0;
-            _status = "次の本文から別経路で記録します";
-        }
-        StateChanged?.Invoke();
     }
 
     public void PauseRecording()
@@ -642,7 +569,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
             if (!_paused) return;
             _paused = false;
             _operationVersion++;
-            _status = "記録再開・次の本文から別経路";
+            _status = "記録再開・次の本文を待っています";
         }
         StateChanged?.Invoke();
     }
@@ -717,18 +644,23 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
 
     private async Task WriteLoopAsync()
     {
-        (long Session, long Epoch)? lastBodyPath = null;
+        (long Session, long Epoch)? lastSaved = null;
+        long? failedSession = null;
         await foreach (var work in _writes.Reader.ReadAllAsync())
         {
             if (work.Barrier is not null) { work.Barrier.TrySetResult(); continue; }
             var received = work.Received!;
             try
             {
-                var hasBody = received.Role == CaptureRole.Body && received.Text.Length > 0;
-                var path = (work.Session, work.PathEpoch);
+                var position = (work.Session, work.CaptureEpoch);
                 var saved = await _store.AppendCaptureAsync(work.Session, received, work.Rules,
-                    startNewPath: hasBody && lastBodyPath != path);
-                if (saved && hasBody) lastBodyPath = path;
+                    startsAfterGap: failedSession == work.Session || (lastSaved is { } previous
+                        && previous.Session == work.Session && previous.Epoch != work.CaptureEpoch));
+                if (saved)
+                {
+                    lastSaved = position;
+                    failedSession = null;
+                }
                 lock (_gate)
                 {
                     if (_session == work.Session && saved) _saved++;
@@ -739,17 +671,13 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
                             _speakerPending.RemoveAt(0);
                             _logger.LogWarning("Speaker matching limit exceeded; text remains saved with unresolved speaker. session={Session}", work.Session);
                         }
-                        var nameSourceConfigured = work.Rules.Selections.Any(selection => selection.Role == CaptureRole.Name);
-                        _speakerPending.Add(new(work.Session, received.Sequence, received.ReceivedAt,
-                            nameSourceConfigured ? work.RecordId : null, work.ScopeVersion));
+                        _speakerPending.Add(new(work.Session, received.Sequence, received.ReceivedAt));
                     }
                 }
-                // Publish only after the store has committed a new body event.
-                if (saved && hasBody && !string.IsNullOrWhiteSpace(received.Text) && work.RecordId is { } recordId)
-                    PublishLiveFeed(recordId, work.Session, work.ScopeVersion);
             }
             catch (Exception ex)
             {
+                failedSession = work.Session;
                 _logger.LogError(ex, "Capture save failed. session={Session} stage=save", work.Session);
                 lock (_gate) if (_session == work.Session) { _lost++; _status = "保存失敗（一部の受信は未保存です）"; }
             }
@@ -784,13 +712,6 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
             {
                 await _store.ResolveCaptureSpeakersAsync(group.Key,
                 group.Min(x => x.ReceivedAt), now, group.Select(x => x.Sequence).ToArray());
-                // Matching commits later than the body; separately invalidate its presentation, not the arrival version.
-                lock (_gate)
-                {
-                    if (_session == group.Key && ActiveRecordId is { } recordId
-                        && group.Any(item => item.RecordId == recordId && item.ScopeVersion == _playEpoch))
-                        PublishLiveFeedSpeakers(recordId, group.Key, _playEpoch);
-                }
             }
             catch (Exception ex) { _logger.LogError(ex, "Capture speaker matching failed. session={Session}", group.Key); }
         }
@@ -811,7 +732,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
             _connectionOutput = null; _connectionChanged = null;
             _active = false; _finishing = true; _connected = false; _needsProcess = true; _preview = false; _paused = false;
             _suggestPreviewSources = false;
-            _rangeStart = null;
+
             body = _body; _body = null; session = _session;
             if (!_status.Contains("失敗")) _status = "取得終了";
             _buffer.Clear(); _bufferBytes = 0;

@@ -5,7 +5,7 @@
 <div class="screenshot-settings">
     <section>
         <div class="screenshot-setting-heading">
-            <h3>撮影ショートカット</h3>
+            <h3>★を残すキー</h3>
             @if (_error is not null && _hotkeyError)
             {
                 <CaptureFailureDetails Label="設定失敗" Detail="@_error" />
@@ -20,7 +20,7 @@
                 <label><input type="checkbox" @bind="_ctrl" disabled="@_busy" />Ctrl</label>
                 <label><input type="checkbox" @bind="_alt" disabled="@_busy" />Alt</label>
                 <label><input type="checkbox" @bind="_shift" disabled="@_busy" />Shift</label>
-                <select aria-label="撮影キー" @bind="_key" disabled="@_busy">
+                <select aria-label="★を残すキー" @bind="_key" disabled="@_busy">
                     @foreach (var key in Keys) { <option value="@key.Value">@key.Name</option> }
                 </select>
                 <button type="submit" class="launch-button screenshot-icon" title="ショートカットを保存" aria-label="ショートカットを保存" disabled="@(_busy || !(_ctrl || _alt || _shift))"><CaptureIcon Name="Save" /></button>
@@ -28,6 +28,8 @@
         </form>
         <p class="screenshot-note">Ctrlで文章をスキップするゲームがあります。ゲーム操作と競合しない組み合わせを選んでください。</p>
     </section>
+    @if (AllowWindow)
+    {
     <section>
         <div class="screenshot-window-heading"><h3>撮影ウィンドウ</h3>
             @if (_error is not null && !_hotkeyError) { <CaptureFailureDetails Label="撮影先エラー" Detail="@_error" /> }
@@ -41,12 +43,14 @@
                 <button class="secondary-button screenshot-window" aria-pressed="@(Screenshots.Snapshot.ManualWindow && Screenshots.Snapshot.Window?.Handle == window.Handle ? "true" : "false")" @onclick="() => SelectWindow(window)" disabled="@_busy"><strong>@window.DisplayTitle</strong><span>@window.ProcessName · PID @window.ProcessId</span></button>
             }
         </div>
-        <p class="screenshot-note">撮影先だけを変更します。ゲームを最前面にしてショートカットを押すと、枠を除いた画面を保存します。</p>
+        <p class="screenshot-note">画面を取得できない場合も、本文の位置に★は残ります。</p>
     </section>
+    }
 </div>
 
 @code {
-    private bool _ctrl, _alt, _shift, _busy, _hotkeyError;
+    private bool _ctrl, _alt, _shift, _busy, _hotkeyError, _windowsAvailable;
+    [Parameter] public bool AllowWindow { get; set; }
     [Parameter, EditorRequired] public Func<CaptureWindow?, Task> SelectCaptureWindow { get; set; } = default!;
     private uint _key;
     private string? _error;
@@ -57,7 +61,13 @@
     {
         var hotkey = Screenshots.Snapshot.Hotkey;
         _ctrl = (hotkey.Modifiers & 2) != 0; _alt = (hotkey.Modifiers & 1) != 0; _shift = (hotkey.Modifiers & 4) != 0; _key = hotkey.VirtualKey;
-        RefreshWindows();
+    }
+    protected override void OnParametersSet()
+    {
+        if (_windowsAvailable == AllowWindow) return;
+        _windowsAvailable = AllowWindow;
+        if (AllowWindow) RefreshWindows();
+        else _windows = [];
     }
     private void RefreshWindows()
     {

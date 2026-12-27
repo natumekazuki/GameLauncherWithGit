@@ -66,14 +66,6 @@ public sealed partial class SqliteGameLibraryStore
                 EndUtf16 INTEGER NOT NULL CHECK(EndUtf16 > StartUtf16),
                 PRIMARY KEY(SessionId, ReceiveSequence, StartUtf16),
                 FOREIGN KEY(SessionId, ReceiveSequence) REFERENCES CaptureEvents(SessionId, ReceiveSequence) ON DELETE CASCADE);
-            CREATE TABLE IF NOT EXISTS CaptureRanges (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                CaptureGameId INTEGER NOT NULL REFERENCES CaptureGames(Id),
-                StartSessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id), StartSequence INTEGER NOT NULL, StartOffset INTEGER NOT NULL,
-                EndSessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id), EndSequence INTEGER NOT NULL, EndOffset INTEGER NOT NULL);
-            CREATE INDEX IF NOT EXISTS IX_CaptureRanges_Game ON CaptureRanges(CaptureGameId,Id);
-            CREATE TABLE IF NOT EXISTS CaptureRangeNames (
-                RangeId INTEGER PRIMARY KEY REFERENCES CaptureRanges(Id) ON DELETE CASCADE, Name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS CaptureImages (
                 Id TEXT PRIMARY KEY, PixelHash TEXT NOT NULL UNIQUE,
                 Width INTEGER NOT NULL, Height INTEGER NOT NULL);
@@ -83,6 +75,11 @@ public sealed partial class SqliteGameLibraryStore
                 PRIMARY KEY(SessionId,ReceiveSequence,ImageId),
                 FOREIGN KEY(SessionId,ReceiveSequence) REFERENCES CaptureEvents(SessionId,ReceiveSequence) ON DELETE CASCADE);
             CREATE INDEX IF NOT EXISTS IX_CaptureEventImages_Image ON CaptureEventImages(ImageId);
+            CREATE TABLE IF NOT EXISTS CaptureDiscontinuities (
+                SessionId INTEGER NOT NULL,
+                ReceiveSequence INTEGER NOT NULL,
+                PRIMARY KEY(SessionId,ReceiveSequence),
+                FOREIGN KEY(SessionId,ReceiveSequence) REFERENCES CaptureEvents(SessionId,ReceiveSequence) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS CaptureBookmarks (
                 SessionId INTEGER NOT NULL,
                 ReceiveSequence INTEGER NOT NULL,
@@ -91,9 +88,7 @@ public sealed partial class SqliteGameLibraryStore
                 FOREIGN KEY(SessionId,ReceiveSequence) REFERENCES CaptureEvents(SessionId,ReceiveSequence) ON DELETE CASCADE);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
-        await EnsureScenarioSceneFlowSchemaAsync(connection, cancellationToken);
         await EnsureScenarioMatchingSchemaAsync(connection, cancellationToken);
-        await EnsureScenarioFlowSchemaAsync(connection, cancellationToken);
     }
 
     private static SqliteCommand CaptureCommand(SqliteConnection connection, SqliteTransaction? transaction,
@@ -270,7 +265,7 @@ public sealed partial class SqliteGameLibraryStore
         }
     }
 
-    public async Task<bool> AppendCaptureAsync(long sessionId, CaptureReceived received, CaptureRules rules, bool startNewPath = false)
+    public async Task<bool> AppendCaptureAsync(long sessionId, CaptureReceived received, CaptureRules rules, bool startsAfterGap = false)
     {
         Interlocked.Increment(ref _captureWritesPending);
         try
@@ -297,8 +292,13 @@ public sealed partial class SqliteGameLibraryStore
                 ("$time", received.ReceivedAt.ToUniversalTime().ToString("O")), ("$role", (int)received.Role), ("$text", received.Text));
             var inserted = await addEvent.ExecuteNonQueryAsync() == 1;
             if (inserted) await InsertCaptureItemsAsync(connection, transaction, sessionId, received, rules, labels);
-            if (inserted && startNewPath)
-                await InsertScenarioFlowCutAsync(connection, transaction, owner, new(sessionId, received.Sequence, 0));
+            if (inserted && startsAfterGap)
+            {
+                await using var gap = CaptureCommand(connection, transaction, """
+                    INSERT INTO CaptureDiscontinuities(SessionId,ReceiveSequence) VALUES($session,$sequence)
+                    """, ("$session", sessionId), ("$sequence", received.Sequence));
+                await gap.ExecuteNonQueryAsync();
+            }
             await transaction.CommitAsync();
             if (inserted) ScheduleScenarioMatching(owner);
             return inserted;
@@ -329,19 +329,6 @@ public sealed partial class SqliteGameLibraryStore
         await EnsureInitializedAsync(default);
         await using var connection = await OpenConnectionAsync(default);
         return await FindCaptureItemAsync(connection, null, profileId, itemId);
-    }
-
-    public async Task<CaptureTextItem?> FindCaptureItemAtAsync(long profileId, CapturePosition position)
-    {
-        await EnsureInitializedAsync(default);
-        await using var connection = await OpenConnectionAsync(default);
-        await using var command = CaptureCommand(connection, null, CaptureItemQuery + """
-             JOIN CaptureSessions s ON s.Id=i.SessionId WHERE s.CaptureGameId=$game
-             AND i.SessionId=$session AND i.ReceiveSequence=$sequence AND i.StartUtf16<=$offset
-             AND i.StartUtf16+i.LengthUtf16>$offset
-            """, ("$game", profileId), ("$session", position.SessionId), ("$sequence", position.Sequence), ("$offset", position.Offset));
-        await using var reader = await command.ExecuteReaderAsync();
-        return await reader.ReadAsync() ? ReadCaptureItem(reader) : null;
     }
 
     private static async Task<CaptureTextItem?> FindCaptureItemAsync(SqliteConnection connection, SqliteTransaction? transaction,
@@ -555,16 +542,24 @@ public sealed partial class SqliteGameLibraryStore
         // 最も早い対象本文より照合窓一つ分前に名前、そのさらに一つ分前に競合する本文があり得る。
         var contextSince = (since - ScenarioTextProcessor.SpeakerResolutionDelay).ToUniversalTime().ToString("O");
         var events = new List<CaptureReceived>();
+        var gaps = new Dictionary<long, long>();
         await using (var query = CaptureCommand(connection, null, """
-            SELECT e.ReceiveSequence,e.ReceivedAt,e.RawText,e.InputRole,s.ProcessId,s.Address,s.Context,s.Context2,s.HookCode,s.HookName
+            SELECT e.ReceiveSequence,e.ReceivedAt,e.RawText,e.InputRole,s.ProcessId,s.Address,s.Context,s.Context2,s.HookCode,s.HookName,
+                COALESCE((SELECT MAX(g.ReceiveSequence) FROM CaptureDiscontinuities g
+                    WHERE g.SessionId=e.SessionId AND g.ReceiveSequence<=e.ReceiveSequence),0)
             FROM CaptureEvents e JOIN CaptureSources s ON s.Id=e.SourceId
             WHERE e.SessionId=$session AND e.ReceivedAt >= $since ORDER BY e.ReceiveSequence
             """, ("$session", sessionId), ("$since", contextSince)))
         await using (var reader = await query.ExecuteReaderAsync())
-            while (await reader.ReadAsync()) events.Add(new(reader.GetInt64(0), DateTimeOffset.Parse(reader.GetString(1)),
+            while (await reader.ReadAsync())
+            {
+                var sequence = reader.GetInt64(0);
+                gaps.Add(sequence, reader.GetInt64(10));
+                events.Add(new(sequence, DateTimeOffset.Parse(reader.GetString(1)),
                 new((uint)reader.GetInt64(4), ulong.Parse(reader.GetString(5), NumberStyles.HexNumber),
                     ulong.Parse(reader.GetString(6), NumberStyles.HexNumber), ulong.Parse(reader.GetString(7), NumberStyles.HexNumber),
                     reader.GetString(8), reader.GetString(9)), reader.GetString(2), (CaptureRole)reader.GetInt32(3)));
+            }
         var items = new List<CaptureTextItem>();
         await using (var query = CaptureCommand(connection, null, CaptureItemQuery +
             " WHERE i.SessionId=$session AND e.ReceivedAt >= $since ORDER BY i.ReceiveSequence,i.StartUtf16",
@@ -574,7 +569,9 @@ public sealed partial class SqliteGameLibraryStore
         await using var transaction = connection.BeginTransaction();
         var pendingIds = sequences is null ? null : items.Where(x => sequences.Contains(x.Sequence)).Select(x => x.Id).ToHashSet();
         // 前後の原文を含めて比較し、確定待ちの終了した項目または明示選択された項目だけを書き込む。
-        foreach (var (id, speaker) in ScenarioTextProcessor.MatchSpeakers(events, items, now))
+        var itemsByGap = items.Where(x => gaps.ContainsKey(x.Sequence)).ToLookup(x => gaps[x.Sequence]);
+        foreach (var segment in events.GroupBy(x => gaps[x.Sequence]))
+        foreach (var (id, speaker) in ScenarioTextProcessor.MatchSpeakers(segment.ToArray(), itemsByGap[segment.Key].ToArray(), now))
         {
             // 照合のためだけに読み込んだ項目には書き込まない。
             if (selected?.Contains(id) == false || pendingIds?.Contains(id) == false) continue;

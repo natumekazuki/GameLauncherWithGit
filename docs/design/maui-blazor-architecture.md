@@ -237,7 +237,7 @@ sequenceDiagram
   - `game-library.db`: ゲーム設定（タイトル、実行ファイル、関連リポジトリ、サムネイルパス、状態、最終プレイ日時）
     - `GameSaveLinks` テーブル: ゲームごとのセーブリンク定義（`LocalPath`、`TargetPath`、`EnsureOnLaunch`、`OrderNo`）
     - `RepositorySyncHistory` テーブル: リポジトリ単位の同期履歴（最新50件/リポジトリ）
-    - シナリオの本文・編集・区間も保存する。[保存と登録削除](scenario-extraction.md#保存と登録削除)を参照
+    - プレイ中の本文、話者訂正、注目、画像参照も保存する。[保存と登録削除](scenario-extraction.md#保存と登録削除)を参照
   - `settings.json`: 同期/通知/ログ/表示設定（自動コミット・自動プッシュの間隔分、デバウンス秒、再試行初期秒、再試行最大秒、通知抑制秒、ログ保持日数、ログ最大サイズMB、カードサイズ%、カードタイトル表示、カード同期ステータス表示、ウインドウ幅、ウインドウ高さ）
   - `logs/app-events.jsonl`: 構造化エラーログ（MonochromeMemory.Log）
   - `logs/app-events-*.jsonl`: ローテーション済みログ

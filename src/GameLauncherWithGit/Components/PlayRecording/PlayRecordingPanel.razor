@@ -37,7 +37,7 @@
                 disabled="@(_busy || _readError || displayed?.CanTakeScreenshot != true)"
                 @onclick="() => ActAsync(displayed!, connection, mark: true)">★ 残す</button>
         <button type="button" class="scenario-action record-remote-pause"
-                disabled="@(_busy || _readError || displayed?.CanFinish != true)"
+                disabled="@(_busy || _readError || displayed?.CanPauseOrResume != true)"
                 @onclick="() => ActAsync(displayed!, connection, mark: false)">@(displayed?.Paused == true ? "再開" : "一時停止")</button>
     </footer>
 </div>
@@ -107,7 +107,7 @@
             CaptureTextItem? latest = null;
             if (state is { GameId.Length: > 0, Target.RecordId: not null } current)
             {
-                latest = (await Operations.GetItemsAsync(current.GameId, current.Target, limit: 1)).Items.LastOrDefault();
+                latest = await Operations.GetLatestTextAsync(current.GameId, current.Target);
                 if (!CanPublish()) return;
             }
             if (!same) _error = _result = null;
