@@ -1538,6 +1538,7 @@
     private void OpenSettings(bool connection)
     {
         _error = null;
+        _restoreFocus = false;
         _settingsForConnection = connection;
         _settingsOpen = true; _settingsTab = !connection || _snapshot is { Connected: true, Preview: true } ? 2 : 0; _focusEditor = true;
         _settingsTarget = PlayRecordingOperations.DesktopTarget(_snapshot, _snapshot.Profile?.Id ?? 0);
