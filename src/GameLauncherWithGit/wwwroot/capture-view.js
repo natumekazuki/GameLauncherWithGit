@@ -159,8 +159,9 @@ let previousBodyStyle;
 export function focusEditor(owner, scope, openerId) {
     const dialog = document.getElementById('capture-editor');
     if (!dialog) return;
-    const controls = () => [...dialog.querySelectorAll('button, input, select, textarea, [tabindex="0"]')]
-        .filter(x => !x.disabled && x.getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden');
+    const controls = () => [...dialog.querySelectorAll('button, input, select, textarea, summary, [tabindex="0"]')]
+        .filter(x => !x.disabled && x.getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden'
+            && (x.matches('summary') || !x.closest('details:not([open])')));
     // A finish confirmation can replace the range editor and back again; restore the first opener.
     if (!previousBodyStyle) {
         previousFocus = (openerId && document.getElementById(openerId)) || document.activeElement;
