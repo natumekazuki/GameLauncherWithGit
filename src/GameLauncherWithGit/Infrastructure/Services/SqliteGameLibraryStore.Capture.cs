@@ -15,7 +15,7 @@ public sealed partial class SqliteGameLibraryStore
             CREATE TABLE IF NOT EXISTS CaptureGames (
                 Id INTEGER PRIMARY KEY AUTOINCREMENT,
                 CurrentGameId TEXT NULL UNIQUE REFERENCES Games(Id) ON DELETE SET NULL,
-                Title TEXT NOT NULL, Enabled INTEGER NOT NULL DEFAULT 1,
+                Title TEXT NOT NULL, Enabled INTEGER NOT NULL DEFAULT 0,
                 BodyExecutablePath TEXT NULL, SettingsJson TEXT NOT NULL DEFAULT '{}');
             CREATE TABLE IF NOT EXISTS ScenarioBranchHistory (
                 RecordId INTEGER PRIMARY KEY REFERENCES CaptureGames(Id),
@@ -106,8 +106,8 @@ public sealed partial class SqliteGameLibraryStore
         await using var connection = await OpenConnectionAsync(default);
         await using var transaction = connection.BeginTransaction();
         await using var insert = CaptureCommand(connection, transaction, """
-            INSERT INTO CaptureGames(CurrentGameId,Title)
-            SELECT Id,Title FROM Games WHERE Id=$game
+            INSERT INTO CaptureGames(CurrentGameId,Title,Enabled)
+            SELECT Id,Title,0 FROM Games WHERE Id=$game
             ON CONFLICT(CurrentGameId) DO NOTHING;
             """, ("$game", gameId));
         var created = await insert.ExecuteNonQueryAsync() == 1;
@@ -133,10 +133,15 @@ public sealed partial class SqliteGameLibraryStore
         return profile;
     }
 
-    private static CaptureProfile ReadCaptureProfile(SqliteDataReader reader) => new(reader.GetInt64(0),
-        reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetString(2), reader.GetBoolean(3),
-        reader.IsDBNull(4) ? null : reader.GetString(4),
-        JsonSerializer.Deserialize<CaptureRules>(reader.GetString(5), JsonOptions) ?? new());
+    private static CaptureProfile ReadCaptureProfile(SqliteDataReader reader)
+    {
+        var rules = JsonSerializer.Deserialize<CaptureRules>(reader.GetString(5), JsonOptions) ?? new();
+        var bodyPath = reader.IsDBNull(4) ? null : reader.GetString(4);
+        // Before explicit preferences, the only positive evidence was confirming a body and its extraction source.
+        var confirmed = !string.IsNullOrWhiteSpace(bodyPath) && rules.Selections.Any(selection => selection.Role == CaptureRole.Body);
+        return new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetString(2),
+            reader.GetBoolean(3) && (rules.PreferenceSaved || confirmed), bodyPath, rules);
+    }
 
     public async Task<IReadOnlyList<CaptureProfile>> GetCaptureProfilesAsync()
     {
@@ -171,7 +176,7 @@ public sealed partial class SqliteGameLibraryStore
             UPDATE CaptureGames SET Enabled=$enabled,BodyExecutablePath=$path,SettingsJson=$rules WHERE Id=$id
             AND NOT EXISTS(SELECT 1 FROM ScenarioBranchHistory WHERE RecordId=$id)
             """, ("$enabled", profile.Enabled), ("$path", profile.BodyExecutablePath),
-            ("$rules", JsonSerializer.Serialize(profile.Rules, JsonOptions)), ("$id", profile.Id));
+            ("$rules", JsonSerializer.Serialize(profile.Rules with { PreferenceSaved = true }, JsonOptions)), ("$id", profile.Id));
         if (await command.ExecuteNonQueryAsync() != 1) throw new InvalidOperationException("抽出設定が見つかりません。");
     }
 

@@ -17,5 +17,6 @@ public interface ILunaCaptureHost
         return Task.FromResult(false);
     }
     IReadOnlyList<CaptureProcess> GetProcesses();
+    IReadOnlyList<int> GetChildProcessIds(int processId) => [];
     CaptureProcess? GetForegroundProcess();
 }

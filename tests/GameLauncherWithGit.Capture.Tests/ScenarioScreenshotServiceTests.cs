@@ -34,6 +34,8 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
     private async Task BeginPreviewAsync(string game = "game")
     {
         await _store.UpsertAsync(new(game, game, "game.exe", null, null, null, GameCardStatus.Unknown));
+        var profile = await _store.GetOrCreateCaptureProfileAsync(game);
+        await _store.SaveCaptureProfileAsync(profile with { Enabled = true });
         Assert.True(await _capture.BeginGameAsync(game));
         await _capture.SelectProcessAsync(Environment.ProcessId);
         await _capture.SaveRulesAsync(new() { Selections = [

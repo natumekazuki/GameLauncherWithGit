@@ -18,7 +18,7 @@ public sealed partial class ScenarioCaptureService
     private CaptureContinuation? _continuation;
 
     private sealed record CaptureContinuation(int ProcessId, CaptureRules Rules, bool Paused);
-    private sealed record LaunchBodyHandoff(string BodyPath, DateTime? StartedAt, long? StubExitedAt = null);
+    private sealed record LaunchBodyHandoff(string? BodyPath, string LauncherDirectory, DateTime? StartedAt, long? StubExitedAt = null);
     private static readonly TimeSpan LaunchBodyGrace = TimeSpan.FromSeconds(15);
 
     // The caller holds _gate. The play target can exist before/after extraction, and may have no writable root.
@@ -179,7 +179,8 @@ public sealed partial class ScenarioCaptureService
 
     private static LaunchBodyHandoff? GetLaunchBodyHandoff(CaptureProfile profile, Process? launched)
     {
-        if (launched is null || profile.BodyExecutablePath is not { } bodyPath) return null;
+        if (launched is null || !profile.Enabled) return null;
+        var bodyPath = profile.BodyExecutablePath;
         var path = "";
         try { path = launched.MainModule?.FileName ?? ""; }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
@@ -193,7 +194,7 @@ public sealed partial class ScenarioCaptureService
         DateTime? startedAt = null;
         try { startedAt = launched.StartTime.ToUniversalTime(); }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-        return new(bodyPath, startedAt);
+        return new(bodyPath, Path.GetDirectoryName(path)!, startedAt);
     }
 
     private async Task<bool> RefreshLaunchProcessAsync(CaptureProfile profile)
@@ -211,11 +212,15 @@ public sealed partial class ScenarioCaptureService
         if (handoff is null) return !process.HasExited;
         if (handoff.StubExitedAt is { } exited && Stopwatch.GetElapsedTime(exited) >= LaunchBodyGrace) return false;
 
+        var children = handoff.BodyPath is null ? _host.GetChildProcessIds(process.Id) : [];
         var matches = GetProcesses().Where(candidate => candidate.Id != process.Id &&
-            string.Equals(candidate.Path, handoff.BodyPath, StringComparison.OrdinalIgnoreCase)).ToArray();
+            (handoff.BodyPath is null ? children.Contains(candidate.Id) && !string.IsNullOrEmpty(candidate.WindowTitle)
+                    && Path.GetFullPath(candidate.Path).StartsWith(Path.TrimEndingDirectorySeparator(handoff.LauncherDirectory)
+                        + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                : string.Equals(candidate.Path, handoff.BodyPath, StringComparison.OrdinalIgnoreCase))).ToArray();
         if (matches.Length != 1 || handoff.StartedAt is not { } startedAt
-            || await HasOtherProfileForBodyAsync(profile.Id, handoff.BodyPath)) return true;
-        var body = GetMatchingProcess(matches[0].Id, handoff.BodyPath, earliestStart: startedAt);
+            || await HasOtherProfileForBodyAsync(profile.Id, matches[0].Path)) return true;
+        var body = GetMatchingProcess(matches[0].Id, matches[0].Path, earliestStart: startedAt);
         if (body is null) return true;
         lock (_gate)
         {
@@ -258,12 +263,37 @@ public sealed partial class ScenarioCaptureService
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
                 if (CurrentPlayTarget.Profile is null) continue;
-                try { await RunOperationAsync(RefreshPlayTargetCoreAsync); }
+                try
+                {
+                    await RunOperationAsync(async () =>
+                    {
+                        await RefreshPlayTargetCoreAsync();
+                        await TryPrepareTrackedLaunchCoreAsync();
+                    });
+                }
                 catch (Exception ex) when (!_stop.IsCancellationRequested)
                 { _logger.LogWarning(ex, "Unable to refresh the current scenario record target."); }
             }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+    }
+
+    private async Task TryPrepareTrackedLaunchCoreAsync()
+    {
+        CaptureProfile profile;
+        Process tracked;
+        lock (_gate)
+        {
+            if (!_active || !_needsProcess || _connecting || _body is not null || _launchBodyHandoff is not null
+                || CurrentPlayRecordId is null || _profile is not { Enabled: true } active
+                || active.Id != _playProfile?.Id || _playProcess is not { } process || process.HasExited) return;
+            profile = active;
+            tracked = process;
+        }
+        if (!GetProcesses().Any(candidate => candidate.Id == tracked.Id)) return;
+        var preview = !profile.HasConfirmedRecordingSetup;
+        await SelectProcessCoreAsync(tracked.Id, preview, preview ? null : profile.BodyExecutablePath,
+            tracked.StartTime.ToUniversalTime());
     }
 
     internal async Task RefreshPlayTargetCoreAsync()

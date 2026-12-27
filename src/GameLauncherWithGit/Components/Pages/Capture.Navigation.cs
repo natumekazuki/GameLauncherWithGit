@@ -9,7 +9,7 @@ public partial class Capture
     [SupplyParameterFromQuery(Name = "gameId")] public string? RequestedGameId { get; set; }
     [Inject] private IGameLibraryStore Library { get; set; } = default!;
 
-    private bool _routeLoaded, _followPlaySelection;
+    private bool _routeLoaded, _followPlaySelection, _offerLaunchPreview;
     private string? _loadedGameId;
     private GameCardItem? _requestedGame;
     private bool InvalidGameId => _loadedGameId is not null && _requestedGame is null;
@@ -21,7 +21,7 @@ public partial class Capture
     private bool ViewingSetup => SelectedGameId is { } gameId && TracksCurrentScope &&
         (_snapshot.PlayGameId is null || _snapshot.PlayGameId == gameId) &&
         (!_snapshot.Active || _snapshot.Profile?.GameId == gameId);
-    private bool CanPrepareRecording => ViewingSetup &&
+    private bool CanPrepareRecording => ViewingSetup && _profile?.Enabled == true &&
         (!_snapshot.Active || _snapshot.Preview || _snapshot.NeedsProcess);
 
     /// <summary>Resolves explicit links on navigation, including query-only changes to the same page.</summary>
@@ -46,6 +46,7 @@ public partial class Capture
     private async Task LoadInitialAsync()
     {
         _loading = true;
+        _offerLaunchPreview = false;
         _initialError = null;
         var requested = _loadedGameId;
         try
@@ -63,6 +64,8 @@ public partial class Capture
                 ? play.Profile?.Id ?? profiles.FirstOrDefault()?.Id ?? 0
                 : game is null ? 0 : profiles.FirstOrDefault(profile => profile.GameId == game.Id)?.Id ?? 0;
             await LoadProfileAsync();
+            _offerLaunchPreview = ViewingSetup && _snapshot.Profile?.Enabled == true && _snapshot.Profile.Id == _profileId
+                && _snapshot.PlayGameId == SelectedGameId && (_snapshot.Preview || _snapshot.NeedsProcess);
         }
         catch (Exception ex) when (!_stop.IsCancellationRequested)
         {

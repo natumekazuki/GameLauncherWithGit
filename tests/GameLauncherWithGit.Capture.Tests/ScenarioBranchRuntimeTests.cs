@@ -235,20 +235,20 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
     // lifecycle = "permanent"
     // @end-test-value
     [Fact]
-    public async Task ConfiguredGameCanStartAfterItsBodyAppearsWithoutInterruptingAnotherTrial()
+    public async Task ConfiguredGameStartsAutomaticallyAfterItsBodyAppearsWithoutInterruptingAnotherTrial()
     {
         var profile = await AddGameAsync("game");
         await AddGameAsync("other");
         await _store.SaveCaptureProfileAsync(profile with { BodyExecutablePath = Environment.ProcessPath, Rules = BodyRules });
         _host.ProcessAvailable = false;
-        Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
+        Assert.False(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
         var waiting = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
         Assert.True(waiting.CanStart);
         Assert.Null(waiting.Target.SessionId);
         await Assert.ThrowsAsync<InvalidOperationException>(() => _play.StartAsync("game", waiting.Target));
 
         _host.ProcessAvailable = true;
-        await _play.StartAsync("game", (await _play.GetCurrentStateAsync())!.Target);
+        await WaitForAutomaticRecordingAsync();
         var recording = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
         Assert.True(recording.Recording);
         Assert.NotNull(recording.Target.SessionId);
@@ -297,10 +297,10 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         var launched = Process.Start(starter)!;
         using var stubInput = launched.StandardInput;
         using var exit = Process.GetProcessById(launched.Id);
-        if (!exitsBeforeCaptureBegins) Assert.True(await _capture.BeginGameForLaunchAsync("game", launched));
+        if (!exitsBeforeCaptureBegins) Assert.False(await _capture.BeginGameForLaunchAsync("game", launched));
         await stubInput.WriteLineAsync("done");
         await exit.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        if (exitsBeforeCaptureBegins) Assert.True(await _capture.BeginGameForLaunchAsync("game", launched));
+        if (exitsBeforeCaptureBegins) Assert.False(await _capture.BeginGameForLaunchAsync("game", launched));
         var waiting = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
         Assert.Null(waiting.Target.SessionId);
         Assert.Null(_host.ConnectedProcessId);
@@ -322,8 +322,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.Null(_host.ConnectedProcessId);
 
         _host.Processes = [new(actualBody.Id, "current body", actualPath)];
-        var ready = Assert.IsType<PlayRecordingState>(await _play.GetCurrentStateAsync());
-        await _play.StartAsync("game", ready.Target);
+        await WaitForAutomaticRecordingAsync();
         Assert.True((await _play.GetCurrentStateAsync())!.Recording);
         Assert.Equal(actualBody.Id, _host.ConnectedProcessId);
         await actualInput.WriteLineAsync("done");
@@ -519,10 +518,105 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         Assert.Equal(item, Assert.Single((await _play.GetItemsAsync("game", deleted, unregisteredOnly: true)).Items));
     }
 
-    private async Task<CaptureProfile> AddGameAsync(string id, string? repository = null)
+    [Fact]
+    public async Task InitialOptInSuggestsPreviewWithoutWritingAndRemembersTheConfirmedSources()
+    {
+        var profile = await AddGameAsync("game", enable: false);
+        Assert.False(profile.Enabled);
+        Assert.False(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
+        Assert.Null(_host.ConnectedProcessId);
+        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id));
+
+        await _store.SaveCaptureProfileAsync(profile with { Enabled = true, BodyExecutablePath = Environment.ProcessPath });
+        Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
+        Assert.True(_capture.Snapshot.Connected && _capture.Snapshot.Preview);
+        var body = _host.FreezeOutput();
+        var competing = _host.FreezeOutput("another-hook");
+        body("「一つめの合成セリフ。」");
+        body("「二つめの合成セリフ。」");
+        Assert.Equal(2, _capture.Snapshot.PreviewItems.Length);
+        Assert.All(_capture.Snapshot.PreviewItems, item => Assert.Null(item.Speaker));
+        competing("「別の出力元の一行目。」");
+        competing("「別の出力元の二行目。」");
+        Assert.Empty(_capture.Snapshot.PreviewItems);
+        Assert.Empty(await _store.GetGameCaptureItemsAsync(profile.Id));
+
+        await _capture.SaveRulesAsync(BodyRules);
+        await _capture.ConfirmProcessAsync();
+        body("「確定したあとの合成セリフ。」");
+        await _capture.FlushPendingAsync();
+        Assert.Equal("「確定したあとの合成セリフ。」", Assert.Single(await _store.GetGameCaptureItemsAsync(profile.Id)).Text);
+        await _capture.FinishAsync();
+
+        Assert.False(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
+        Assert.True(_capture.Snapshot.Recording);
+    }
+
+    [Fact]
+    public async Task LegacyDefaultOnRequiresOptInWithoutLosingItsRecipe()
+    {
+        var profile = await AddGameAsync("game", enable: false);
+        await using (var connection = new SqliteConnection($"Data Source={Path.Combine(_directory.FullName, "capture.db")}"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE CaptureGames SET Enabled=1, BodyExecutablePath=$body, SettingsJson=$rules WHERE Id=$id";
+            command.Parameters.AddWithValue("$body", Environment.ProcessPath!);
+            command.Parameters.AddWithValue("$rules", System.Text.Json.JsonSerializer.Serialize(new CaptureRules { OutsideIsNarration = true }));
+            command.Parameters.AddWithValue("$id", profile.Id);
+            await command.ExecuteNonQueryAsync();
+        }
+        var legacy = (await _store.FindCaptureProfileAsync("game"))!;
+        Assert.False(legacy.Enabled);
+        Assert.Equal(Environment.ProcessPath, legacy.BodyExecutablePath);
+        Assert.True(legacy.Rules.OutsideIsNarration);
+        Assert.False(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
+        Assert.Null(_host.ConnectedProcessId);
+
+        await _store.SaveCaptureProfileAsync(legacy with { Enabled = true });
+        Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(Environment.ProcessId)));
+        Assert.True(_capture.Snapshot.Preview);
+    }
+
+    [Fact]
+    public async Task UnknownBodyWaitsForTheLaunchedChildRatherThanTryingTheLauncher()
+    {
+        await AddGameAsync("game");
+        using var stub = StartBodyProcess();
+        var stubPath = await WaitForExecutablePathAsync(stub);
+        _host.Processes = [new(stub.Id, "fixture launcher", stubPath, "fixture launcher")];
+        Assert.True(await _capture.BeginGameForLaunchAsync("game", Process.GetProcessById(stub.Id)));
+        Assert.True(_capture.Snapshot.NeedsProcess);
+        Assert.Null(_host.ConnectedProcessId);
+
+        using var body = StartBodyProcess();
+        using var input = body.StandardInput;
+        var path = await WaitForExecutablePathAsync(body);
+        _host.ChildIds = [body.Id];
+        _host.Processes = [new(stub.Id, "fixture launcher", stubPath, "fixture launcher"), new(body.Id, "fixture body", path, "fixture body")];
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!_capture.Snapshot.Connected) await Task.Delay(20, deadline.Token);
+        Assert.Equal(body.Id, _host.ConnectedProcessId);
+        Assert.True(_capture.Snapshot.Preview);
+        Assert.False(stub.HasExited);
+        await input.WriteLineAsync("done");
+        await stub.StandardInput.WriteLineAsync("done");
+    }
+
+    private async Task<CaptureProfile> AddGameAsync(string id, string? repository = null, bool enable = true)
     {
         await _store.UpsertAsync(new(id, id, "fixture.exe", repository, null, null, GameCardStatus.Unknown));
-        return await _store.GetOrCreateCaptureProfileAsync(id);
+        var profile = await _store.GetOrCreateCaptureProfileAsync(id);
+        if (!enable) return profile;
+        profile = profile with { Enabled = true };
+        await _store.SaveCaptureProfileAsync(profile);
+        return profile;
+    }
+
+    private async Task WaitForAutomaticRecordingAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!_capture.Snapshot.Recording) await Task.Delay(20, deadline.Token);
     }
 
     private async Task PrepareAndConnectAsync(string gameId)
@@ -584,13 +678,16 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         private static readonly CaptureSource Source = new((uint)Environment.ProcessId, 100, 200, 0, "body-hook", "body");
         public bool ProcessAvailable { get; set; } = true;
         public IReadOnlyList<CaptureProcess>? Processes { get; set; }
+        public IReadOnlyList<int> ChildIds { get; set; } = [];
+        public IReadOnlyList<int> GetChildProcessIds(int processId) => ChildIds;
         public int? ConnectedProcessId { get; private set; }
         public bool DeferDisconnect { get; set; }
         private int? _deferredDisconnect;
-        public Action<string> FreezeOutput()
+        public Action<string> FreezeOutput(string? hook = null)
         {
             var handler = Output ?? throw new InvalidOperationException("No synthetic capture connection.");
-            return text => handler(Source, text);
+            var source = hook is null ? Source : Source with { HookCode = hook };
+            return text => handler(source, text);
         }
         public Task WaitForPreviousConnectionAsync(int processId)
         {

@@ -4018,7 +4018,7 @@
             var profile = await CaptureStore.FindCaptureProfileAsync(gameId);
             if (version == _selectedCaptureReadVersion && _selectedGameId == gameId)
             {
-                _selectedCaptureEnabled = profile?.Enabled ?? true;
+                _selectedCaptureEnabled = profile?.Enabled ?? false;
             }
         }
         catch (Exception ex)

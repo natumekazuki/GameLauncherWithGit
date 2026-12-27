@@ -12,6 +12,38 @@ public static class ScenarioTextProcessor
     internal static readonly TimeSpan SpeakerResolutionDelay = SpeakerWindow + SpeakerWindow;
     private static readonly CaptureRules InlineSpeakerRules = new() { SpeakerBeforeDialogue = true };
 
+    internal static CaptureRules SuggestPreviewSources(CaptureRules rules, IEnumerable<CaptureCandidate> candidates)
+    {
+        // Suggestions are shown only in the trial. Competing streams are left for the user to disambiguate.
+        var streams = candidates.Select(candidate => (candidate.Source, Samples: candidate.Samples
+            .Where(sample => !sample.Truncated && !string.IsNullOrWhiteSpace(sample.Text)).ToArray())).ToArray();
+        var bodies = streams.Where(stream => stream.Samples
+            .Where(sample => HasDialogue(sample.Text) ||
+                (sample.Text.Trim().Length >= 12 && sample.Text.IndexOfAny(['。', '！', '？', '.', '!', '?']) >= 0))
+            .Select(sample => sample.Text).Distinct(StringComparer.Ordinal).Take(2).Count() == 2).Take(2).ToArray();
+        if (bodies.Length != 1) return rules with { Selections = [], SpeakerBeforeDialogue = false };
+        var body = bodies[0];
+        var selections = new List<CaptureSelection> { Selection(body.Source, CaptureRole.Body) };
+        var quoted = body.Samples.Where(sample => HasDialogue(sample.Text)).ToArray();
+        var prefixed = quoted.Select(sample => sample.Text[..sample.Text.IndexOf('「')].Trim()).ToArray();
+        var inline = prefixed.Length >= 3 && prefixed.All(IsShortName);
+        if (!inline && quoted.Length >= 3)
+        {
+            var names = streams.Where(stream => stream.Source.Key != body.Source.Key && stream.Samples.Length >= 3
+                && stream.Samples.All(name => IsShortName(name.Text.Trim()) && quoted.Any(line =>
+                    name.Sequence + 1 == line.Sequence && line.ReceivedAt - name.ReceivedAt <= SpeakerWindow)))
+                .Take(2).ToArray();
+            if (names.Length == 1) selections.Add(Selection(names[0].Source, CaptureRole.Name));
+        }
+        return rules with { Selections = selections.ToArray(), SpeakerBeforeDialogue = inline };
+    }
+
+    private static bool HasDialogue(string text) => text.IndexOf('「') is >= 0 and var start && text.LastIndexOf('」') > start;
+    private static bool IsShortName(string text) => text.Length is > 0 and <= 16
+        && text.All(character => char.IsLetter(character) || character is ' ' or '・' or 'ー');
+    private static CaptureSelection Selection(CaptureSource source, CaptureRole role) =>
+        new(source.HookCode, source.HookName, source.Context, source.Context2, role);
+
     public static IReadOnlyList<CaptureSegment> Split(string text, CaptureRules rules, CaptureKind? fixedKind = null)
     {
         if (text.Length == 0) return [];

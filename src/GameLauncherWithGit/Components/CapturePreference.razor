@@ -17,7 +17,7 @@
     [Parameter, EditorRequired] public EventCallback<string> ShowError { get; set; }
     private CaptureProfile? _profile;
     private string? _loadedGame;
-    private bool _enabled = true;
+    private bool _enabled;
     public bool HasChanges => _profile is not null && _enabled != _profile.Enabled;
     private string? _error;
     protected override async Task OnParametersSetAsync()

@@ -139,7 +139,7 @@
                         }
                         else if (CanPrepareRecording && displayedGameId is not null)
                         {
-                            <button class="scenario-action scenario-action--primary" @onclick="() => PrepareRecordingAsync(displayedGameId, displayedWorkId)" disabled="@_busy">記録の準備</button>
+                            <button class="scenario-action scenario-action--primary" @onclick="() => PrepareRecordingAsync(displayedGameId, displayedWorkId)" disabled="@_busy">@(_snapshot is { Connected: true, Preview: true } ? "プレビュー" : "記録の準備")</button>
                         }
                         @if (ViewingLiveRecord && displayedPlay?.CanFinish == true && !_pickingRange &&
                              (liveSnapshot.RangeStart is null || _flowOpen) && displayedPending is null)
@@ -694,11 +694,11 @@
             else if (_profile is not null)
             {
                 <div class="@(_settingsForConnection ? "capture-result-grid" : "capture-rules-only")">
-                    <section class="capture-rules"><h3>自動判定</h3>
+                    <details class="capture-rules" open="@(!_settingsForConnection)"><summary>判定設定</summary>
                         <label><input type="checkbox" @bind="_split" @bind:after="PreviewRulesAsync" /> 「…」はセリフ</label>
                         <label><input type="checkbox" @bind="_outside" @bind:after="PreviewRulesAsync" disabled="@(!_split)" /> 括弧の外は地の文</label>
                         <label><input type="checkbox" @bind="_speakerBeforeDialogue" @bind:after="PreviewRulesAsync" disabled="@(!_split)" /> 「…」の直前は話者名</label>
-                    </section>
+                    </details>
                     @if (_settingsForConnection)
                     {
                     <section class="capture-result-panel"><h3>仕上がり <small>直近の受信</small></h3>
@@ -707,7 +707,7 @@
                             {
                                 <article class="capture-preview-item"><header><span>@(item.LabelName ?? "未判定")</span><span>@(item.Kind == CaptureKind.Narration ? "" : item.Speaker ?? "話者未確定")</span></header><p>@item.Text</p></article>
                             }
-                            @if (_snapshot.PreviewItems.Length == 0) { <p class="capture-empty">@(!_snapshot.Preview ? "テスト接続で確認" : !_snapshot.Candidates.Any(x => x.Role == CaptureRole.Body) ? "本文の取得元を選択" : "本文待ち")</p> }
+                            @if (_snapshot.PreviewItems.Length == 0) { <p class="capture-empty">@(!_snapshot.Preview ? "テスト接続で確認" : _snapshot.Candidates.Length == 0 || _snapshot.Candidates.Any(x => x.Role == CaptureRole.Body) ? "本文待ち" : "本文の取得元を選択")</p> }
                         </div>
                         <small class="capture-preview-limit capture-warning">@(_snapshot.Preview && _snapshot.Candidates.Any(x => x.Role != CaptureRole.None && x.Samples.Any(s => s.Truncated)) ? "1500文字を超える受信は判定プレビュー対象外" : "")</small>
                     </section>
@@ -955,6 +955,16 @@
             return;
         }
         if (InvalidGameId || _feed.Id is null) return;
+        if (_offerLaunchPreview)
+        {
+            _offerLaunchPreview = false;
+            if (!EditorOpen && ViewingSetup && _snapshot.Profile?.Id == _profileId && (_snapshot.Preview || _snapshot.NeedsProcess))
+            {
+                OpenSettings(connection: true);
+                StateHasChanged();
+                return;
+            }
+        }
         if (_module is null)
         {
             _module = await JS.InvokeAsync<IJSObjectReference>("import", "./capture-view.js");
@@ -1051,6 +1061,17 @@
                 _updatedSources.Add(candidate.Source.Key);
         if (next.Process?.Id != prior.Process?.Id || !next.Connected) _pausedCandidates = null;
         await SynchronizeViewAsync();
+        if (_settingsForConnection && _settingsOpen && next.Preview && next.Profile?.Id == _profileId)
+        {
+            _profile = next.Profile;
+            LoadRuleChoices(_profile!.Rules);
+            if (next.Connected && (!prior.Connected || next.Process?.Id != prior.Process?.Id))
+            {
+                _settingsTarget = PlayRecordingOperations.DesktopTarget(next, _profileId);
+                _processId = next.Process?.Id ?? 0;
+                SetSettingsTab(2);
+            }
+        }
         try { await RefreshRangeStateAsync(next); }
         catch (InvalidOperationException) when (CaptureService.Snapshot.OperationVersion != next.OperationVersion) { }
         if (!_busy && !_readingLiveFeed && Screenshots.Snapshot.AttachmentRevision != _imageCountsRevision)
@@ -1523,10 +1544,17 @@
     private void OpenSettings(bool connection)
     {
         _error = null;
+        _restoreFocus = false;
         _settingsForConnection = connection;
-        _settingsOpen = true; _settingsTab = !connection ? 2 : _snapshot.Connected ? 1 : 0; _focusEditor = true;
+        _settingsOpen = true; _settingsTab = !connection || _snapshot is { Connected: true, Preview: true } ? 2 : 0; _focusEditor = true;
         _settingsTarget = PlayRecordingOperations.DesktopTarget(_snapshot, _snapshot.Profile?.Id ?? 0);
-        _candidateKey = _snapshot.Candidates.FirstOrDefault()?.Source.Key ?? ""; _processId = _snapshot.Process?.Id ?? 0;
+        _candidateKey = (_snapshot.Candidates.FirstOrDefault(candidate => candidate.Role == CaptureRole.Body)
+            ?? _snapshot.Candidates.FirstOrDefault())?.Source.Key ?? ""; _processId = _snapshot.Process?.Id ?? 0;
+        if (connection && _snapshot.Profile?.Id == _profileId)
+        {
+            _profile = _snapshot.Profile;
+            LoadRuleChoices(_profile!.Rules);
+        }
         _pausedCandidates = null; _sourceSearch = ""; FindProcesses();
     }
     /// <summary>表示中の行だけ選択状態を変え、別ページで選択した行は維持する。</summary>
@@ -1606,13 +1634,12 @@
                 _settingsTarget = PlayRecordingOperations.DesktopTarget(_snapshot, expected.ProfileId);
             if (_profile is not null) LoadRuleChoices(_profile.Rules);
         }
-        SetSettingsTab(1);
+        SetSettingsTab(2);
     });
     private Task ConfirmProcessAsync(PlayRecordingTarget expected) => RunAsync(async () =>
     {
         if (!_settingsOpen || !_settingsForConnection || expected != _settingsTarget)
             throw new InvalidOperationException("記録対象が変わりました。抽出設定を開き直してください。");
-        await ApplyRulesAsync(expected);
         await RecordingOperations.ConfirmDesktopAsync(expected);
         await ReadRecordingStateAsync();
         _followPlaySelection = RequestedGameId is null;
@@ -1640,8 +1667,9 @@
     private Task SetCandidateAsync(CaptureCandidate candidate, CaptureRole role, long? label) => RunAsync(async () =>
     {
         if (_profile is null) return;
-        var selections = _profile.Rules.Selections.Where(x => !x.Matches(candidate.Source)).Append(new(candidate.Source.HookCode, candidate.Source.HookName, candidate.Source.Context, candidate.Source.Context2, role, label)).ToArray();
-        await PersistRulesAsync(_profile.Rules with { Selections = selections }, candidate.Source); _snapshot = CaptureService.Snapshot;
+        var rules = _snapshot.Preview && _snapshot.Profile?.Id == _profile.Id ? _snapshot.Profile.Rules : _profile.Rules;
+        var selections = rules.Selections.Where(x => !x.Matches(candidate.Source)).Append(new(candidate.Source.HookCode, candidate.Source.HookName, candidate.Source.Context, candidate.Source.Context2, role, label)).ToArray();
+        await PersistRulesAsync(rules with { Selections = selections }, candidate.Source); _snapshot = CaptureService.Snapshot;
     });
     private Task PreviewRulesAsync() => _snapshot.Preview ? RunAsync(() => ApplyRulesAsync()) : Task.CompletedTask;
     private Task SaveRulesAsync() => RunAsync(() => ApplyRulesAsync(), "新着に適用しました。");
@@ -1654,7 +1682,8 @@
     private async Task ApplyRulesAsync(PlayRecordingTarget? expected = null)
     {
         if (_profile is null) return;
-        await PersistRulesAsync(_profile.Rules with
+        var rules = _snapshot.Preview && _snapshot.Profile?.Id == _profile.Id ? _snapshot.Profile.Rules : _profile.Rules;
+        await PersistRulesAsync(rules with
         { SplitDialogue = _split, OutsideIsNarration = _outside, SpeakerBeforeDialogue = _speakerBeforeDialogue }, expected: expected);
         _snapshot = CaptureService.Snapshot;
     }

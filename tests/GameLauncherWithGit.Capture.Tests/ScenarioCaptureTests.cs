@@ -19,7 +19,8 @@ public sealed class ScenarioCaptureTests : IDisposable
     private async Task<(CaptureProfile Profile, long Session)> StartAsync()
     {
         await _store.UpsertAsync(new("game", "作品", "game.exe", null, null, null, GameCardStatus.Unknown));
-        var profile = await _store.GetOrCreateCaptureProfileAsync("game");
+        var profile = (await _store.GetOrCreateCaptureProfileAsync("game")) with { Enabled = true };
+        await _store.SaveCaptureProfileAsync(profile);
         return (profile, await _store.BeginCaptureSessionAsync(profile.Id));
     }
     private static CaptureReceived Receive(long sequence, string text, CaptureRole role = CaptureRole.Body, DateTimeOffset? time = null) =>
