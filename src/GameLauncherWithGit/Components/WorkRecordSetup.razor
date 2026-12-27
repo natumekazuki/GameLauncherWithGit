@@ -40,8 +40,12 @@
                     }
                 </select>
                 <button type="button" class="secondary-button" @onclick="RefreshProcesses" disabled="@Busy">更新</button>
-                <button type="button" class="secondary-button" disabled="@(Busy || _process == 0)" @onclick="ConnectAsync">試接続</button>
+                <button type="button" class="secondary-button" disabled="@(Busy || _process == 0 || (Snapshot.Active && !Ours))" @onclick="ConnectAsync">@(Ours && (Snapshot.Recording || Snapshot.Paused) ? "記録を終了して試接続" : "試接続")</button>
             </div>
+            @if (Ours && (Snapshot.Recording || Snapshot.Paused))
+            {
+                <p>試接続すると現在の記録回が終了します。設定を確定するまで、試受信した本文は保存されません。</p>
+            }
         </details>
         @if (Snapshot.Profile is { } live && Ours && Snapshot.Connected)
         {

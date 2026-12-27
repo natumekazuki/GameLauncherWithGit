@@ -12,6 +12,7 @@ public interface IScenarioCaptureStore
     Task<CaptureProfile> GetOrCreateCaptureProfileAsync(string gameId);
     Task<IReadOnlyList<CaptureProfile>> GetCaptureProfilesAsync();
     Task<CaptureProfile?> FindCaptureProfileAsync(string gameId);
+    Task<CaptureProfile?> FindRetainedCaptureProfileAsync(long id);
     Task SaveCaptureProfileAsync(CaptureProfile profile);
     /// <summary>Returns the profile's shared classification definitions for a profile or record ID.</summary>
     Task<IReadOnlyList<CaptureLabel>> GetCaptureLabelsAsync(long profileId);

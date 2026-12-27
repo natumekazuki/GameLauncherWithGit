@@ -90,6 +90,10 @@ public sealed record CaptureProcess(int Id, string Name, string Path, string Win
 
 public sealed record CaptureSnapshot
 {
+    internal const string UnresolvedRecordingDestination = "現在の Git ブランチの記録対象を確定できません。";
+    internal bool RecordingDestinationUnresolved => Status == UnresolvedRecordingDestination;
+    internal bool RecordingProblem => RecordingDestinationUnresolved || Status.Contains("失敗", StringComparison.Ordinal)
+        || Status.Contains("切断", StringComparison.Ordinal);
     internal long OperationVersion { get; init; }
     internal long PlayScopeVersion { get; init; }
     public CaptureProfile? Profile { get; init; }

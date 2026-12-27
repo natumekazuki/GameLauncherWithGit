@@ -174,6 +174,18 @@ public sealed partial class SqliteGameLibraryStore
         return await reader.ReadAsync() ? ReadCaptureProfile(reader) : null;
     }
 
+    public async Task<CaptureProfile?> FindRetainedCaptureProfileAsync(long id)
+    {
+        await EnsureInitializedAsync(default);
+        await using var connection = await OpenConnectionAsync(default);
+        await using var command = CaptureCommand(connection, null, """
+            SELECT Id,CurrentGameId,Title,Enabled,BodyExecutablePath,SettingsJson FROM CaptureGames g
+            WHERE Id=$id AND CurrentGameId IS NULL AND NOT EXISTS(SELECT 1 FROM ScenarioBranchHistory WHERE RecordId=g.Id)
+            """, ("$id", id));
+        await using var reader = await command.ExecuteReaderAsync();
+        return await reader.ReadAsync() ? ReadCaptureProfile(reader) : null;
+    }
+
     public async Task SaveCaptureProfileAsync(CaptureProfile profile)
     {
         await EnsureInitializedAsync(default);
