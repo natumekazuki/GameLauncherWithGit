@@ -608,7 +608,7 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         public (TaskCompletionSource Entered, TaskCompletionSource<ScenarioScreenshotFrame> Release) HoldNextFrame() =>
             _pending = (new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously));
         public IReadOnlyList<CaptureWindow> ListWindows(int? processId = null) => [new(1, Environment.ProcessId, "synthetic", "fixture")];
-        public Task<ScenarioScreenshotFrame> CaptureAsync(CaptureWindow target, CancellationToken cancellationToken = default)
+        public Task<ScenarioScreenshotFrame> CaptureGameWindowAsync(CaptureWindow target, CancellationToken cancellationToken = default)
         {
             _pending.Entered.SetResult();
             return _pending.Release.Task.WaitAsync(cancellationToken);

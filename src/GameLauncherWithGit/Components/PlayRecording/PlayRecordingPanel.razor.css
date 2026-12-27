@@ -1,163 +1,25 @@
-.play-recording {
-    --play-record-state: #a4c8ff;
+.record-remote {
+    box-sizing: border-box;
+    max-width: 44rem;
     min-height: 100dvh;
-    background: var(--scenario-background);
-    color: var(--scenario-text);
-    color-scheme: dark;
-    font: 1rem/1.55 system-ui, sans-serif;
+    margin: auto;
+    padding: 1.25rem max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    gap: 1rem;
+}
+.record-remote header { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.5rem 1rem; }
+.record-remote h1 { margin:0; font-size:1.25rem; overflow-wrap:anywhere; }
+.record-remote-text {
+    min-height: 8rem;
+    padding: 1rem;
+    border: 1px solid var(--scenario-border);
+    border-radius: .6rem;
+    background: var(--scenario-input);
     overflow-wrap: anywhere;
 }
-
-.play-recording, .play-recording ::deep * { box-sizing: border-box; }
-.play-shell { width: 100%; height: 100dvh; min-height: 35rem; display:grid; grid-template-rows:auto minmax(0,1fr); padding: clamp(.65rem, 2vw, 1.5rem); }
-.play-shell ::deep h1, .play-shell ::deep h2, .play-shell ::deep h3, .play-shell ::deep p { margin: 0; }
-.play-shell ::deep h1 { font-size: 1.375rem; line-height: 1.25; }
-.play-shell ::deep h2 { font-size: 1.125rem; }
-.play-shell ::deep h3 { font-size: 1rem; }
-.play-shell ::deep small, .play-muted { color: var(--scenario-muted); }
-.play-header, .play-workspace, .play-body, .play-stack { display: grid; gap: .75rem; min-width: 0; }
-.play-body[hidden] { display:none; }
-.play-workspace { grid-template-rows: minmax(0,1fr); }
-.play-workspace[hidden] { display:none; }
-.play-body { display:flex; flex-direction:column; min-height:0; position:relative; }
-.play-view { display:flex; flex:1 1 auto; min-height:0; }
-.play-view[hidden] { display:none; }
-.play-view > .play-panel { flex:1 1 auto; display:flex; flex-direction:column; overflow:auto; }
-.play-text-work { flex:1 1 auto; min-height:7rem; min-width:0; display:grid; grid-template-columns:minmax(0,1fr); position:relative; }
-.play-text-scroll { min-width:0; min-height:0; overflow:auto; overflow-anchor:none; }
-.play-detail { min-width:0; min-height:0; padding:.65rem; overflow:auto; background:var(--scenario-surface); border:1px solid var(--scenario-border); border-radius:.5rem; }
-.play-search { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; align-items:center; gap:.375rem; }
-.play-header { margin-block-end: .65rem; }
-.play-header .play-toolbar { display:grid; grid-template-columns:minmax(0,1fr) auto; min-height:2.75rem; }
-.play-header h1 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.play-header-result:empty { display:none; }
-.play-header-result { max-inline-size:14rem; line-height:1.25; }
-.play-header[hidden], .play-nav-line[hidden] { display:none; }
-.play-text-tools:popover-open { display:grid; gap:.75rem; }
-.play-tool-footer { justify-content:flex-end; }
-.play-list-top { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
-.play-text-tools-button { margin-inline-start:auto; }
-.play-text-tools-button[data-filtered=true] { border-color:#8db8ff; background:var(--scenario-selected); }
-.play-applied-filters { display:flex; flex:1; min-width:0; justify-content:flex-end; gap:.25rem; color:var(--scenario-muted); font-size:.875rem; }
-.play-applied-filters > span {
-    min-width:0; max-inline-size:12rem; padding:.125rem .35rem;
-    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-    border-radius:.25rem; background:var(--scenario-input);
-}
-.play-toolbar, .play-actions, .play-nav { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.play-toolbar { justify-content: space-between; }
-.play-panel { padding:.875rem; background:var(--scenario-surface); border:1px solid var(--scenario-border); border-radius:.65rem; min-width:0; }
-.play-nav-line, .play-recording-strip, .play-recording-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
-.play-nav-line { justify-content:space-between; }
-.play-recording-strip { gap:.5rem 1rem; }
-.play-record-state { display:flex; flex-wrap:wrap; gap:0 .5rem; line-height:1.25; }
-.play-nav button, .play-recording-actions > button { white-space:nowrap; }
-.play-shell ::deep input:not([type=checkbox]), .play-shell ::deep select {
-    min-height: 2.75rem;
-    min-width: 0;
-    max-width: 100%;
-    border: 1px solid var(--scenario-border);
-    border-radius: .45rem;
-    color: inherit;
-    font: inherit;
-    line-height: 1.25;
-}
-.play-shell ::deep .play-icon-button { inline-size: 2.75rem; padding: 0; flex: none; }
-.play-shell ::deep button svg { flex: none; }
-.play-shell ::deep input:not([type=checkbox]), .play-shell ::deep select { width:100%; padding:.5rem; background:var(--scenario-input); }
-.play-shell ::deep label { display: grid; gap: .4rem; min-width: 0; }
-.play-shell ::deep label:has(input[type=checkbox]) { display: flex; align-items: center; min-height: 2.75rem; }
-.play-shell ::deep .scenario-range-draft-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:.5rem; }
-.play-shell ::deep .capture-tag-input button { flex-shrink: 0; }
-.play-shell ::deep .capture-tag-input input { flex: 1; }
-.play-shell ::deep .capture-tag-list button { width: auto; }
-.play-shell ::deep .capture-failure-announcement { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-.play-shell ::deep .capture-failure-trigger { display:inline-flex; align-items:center; gap:.35rem; color:#ffc4c0; font-size:.875rem; }
-.play-text-failure ::deep .capture-failure-trigger,
-.play-shell ::deep .capture-failure-popover, .play-row-actions {
-    width:min(28rem,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); padding:1rem;
-    color:var(--scenario-text); background:var(--scenario-surface); border:1px solid var(--scenario-border);
-    border-radius:.65rem; overflow:auto; box-shadow:0 8px 24px #0009;
-}
-.play-shell ::deep .capture-failure-popover p { margin:.75rem 0; white-space:pre-wrap; }
-.play-row-actions > h3 { margin-block-end:.5rem; }
-.play-text-scroll ::deep .scenario-range-feed { row-gap: .5rem; }
-.play-item { display:flex; align-items:center; gap:.5rem; padding:.55rem .125rem; border-bottom:1px solid var(--scenario-border); }
-.play-item > .play-row-content { flex:1; min-width:0; }
-.play-item p { white-space: pre-wrap; }
-.play-row-main { display:grid; gap:.2rem; }
-.play-row-content { display:grid; grid-template-columns:minmax(0,68ch) auto; justify-content:start; align-items:start; gap:.35rem; text-align:start; white-space:pre-wrap; }
-.play-shell .play-row-select { border:0; padding:.15rem; color:inherit; font:inherit; background:transparent; min-height:2.75rem; cursor:pointer; }
-.play-shell .play-row-select:is(:hover,[aria-current=true]) { background:var(--scenario-selected); }
-.play-row-content ::deep .capture-image-count { display:inline-flex; align-items:center; gap:.25rem; color:var(--scenario-muted); font-size:.8125rem; }
-.play-shell .play-row-select:disabled { opacity:1; }
-.play-row-actions button { width:auto; }
-.play-body ::deep .saved-scene-list { margin: 0; padding-inline-start: 1.5rem; overflow-wrap: anywhere; }
-.play-body ::deep .saved-scene-list li + li { margin-block-start: .75rem; }
-.play-shell ::deep .scenario-flow { min-width: 0; }
-.play-shell ::deep .flow-toolbar { flex-wrap: wrap; }
-.play-recording-tools:popover-open { display:grid; gap:.65rem; }
-.play-shell:not(.play-shell--compact) :is(.play-recording-tools, .play-text-tools):popover-open {
-    inset-inline:auto clamp(.65rem, 2vw, 1.5rem);
-    margin-inline:0;
-}
-
-@media (max-width: 63.99rem) {
-    .play-text-work[data-detail-open] { grid-template-rows:minmax(8rem,1fr) minmax(20rem,1.5fr); gap:.75rem; min-height:28.75rem; }
-}
-
-@media (min-width: 64rem) {
-    .play-text-work[data-detail-open] { grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:.75rem; }
-}
-
-/* 通常の狭幅表示では、中央の領域だけをスクロールする。 */
-.play-shell--compact {
-    height:100dvh;
-    min-height:0;
-    padding-block:max(.5rem, env(safe-area-inset-top)) max(.5rem, env(safe-area-inset-bottom));
-    padding-inline:max(.5rem, env(safe-area-inset-left)) max(.5rem, env(safe-area-inset-right));
-}
-.play-shell--compact:has(> .play-header[hidden]) { grid-template-rows:minmax(0,1fr); }
-.play-shell--compact .play-header { margin-block-end:.35rem; }
-.play-shell--compact .play-header .play-toolbar { min-height:0; }
-.play-shell--compact .play-header-result { max-inline-size:9rem; }
-.play-shell--compact .play-header h1 {
-    display:-webkit-box;
-    -webkit-box-orient:vertical;
-    -webkit-line-clamp:2;
-    white-space:normal;
-}
-.play-shell--compact .play-workspace { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; gap:.4rem; }
-.play-shell--compact .play-body { gap:.35rem; }
-.play-shell--compact .play-nav-line:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.4rem; }
-.play-shell--compact .play-nav { flex-wrap:nowrap; gap:.3rem; }
-.play-compact-dock { display:flex; gap:.35rem; }
-.play-compact-dock > button { flex:1; }
-.play-finish-layer { position:absolute; inset:0; z-index:1; overflow:auto; background:var(--scenario-background); }
-.play-compact-dock > button,.play-shell--compact .play-list-top button { white-space:nowrap; padding-inline:.4rem; }
-.play-shell--compact .play-list-top { gap:.35rem; }
-.play-shell--compact .play-applied-filters { justify-content:flex-start; }
-.play-shell--compact :is(.play-recording-tools, .play-text-tools):popover-open {
-    --play-menu-bottom:max(4rem, calc(3.5rem + env(safe-area-inset-bottom)));
-    display:grid; gap:.65rem; inset:auto 0 var(--play-menu-bottom); margin-inline:auto;
-    max-height:calc(100dvh - var(--play-menu-bottom) - max(.5rem, env(safe-area-inset-top)));
-    overscroll-behavior:contain;
-}
-.play-shell--compact .play-view { flex:1 1 0; }
-.play-shell--compact .play-view > .play-panel { gap:.35rem; padding:.45rem; }
-.play-shell--compact .play-view > .play-panel:has(.play-text-work) { overflow:hidden; }
-.play-shell--compact .play-text-work { min-height:0; grid-template-rows:minmax(0,1fr); gap:0; }
-.play-shell--compact .play-text-scroll { overscroll-behavior:contain; }
-.play-shell--compact .play-item { padding-block:.45rem; }
-.play-shell--compact .play-text-scroll ::deep .scenario-range-feed { row-gap: .15rem; }
-.play-shell--compact .play-text-work[data-detail-open] { grid-template-columns:minmax(0,1fr); }
-/* 更新を受け取れるよう一覧を残し、全画面詳細の下では表示しない。 */
-.play-shell--compact .play-text-work[data-detail-open] > .play-text-scroll {
-    position:absolute;
-    inset:0;
-    visibility:hidden;
-}
-
-@media (width < 22rem) {
-    .play-shell--compact .play-applied-filters { order:1; flex-basis:100%; }
-}
+.record-remote-text p { font-size: 1.125rem; white-space: pre-wrap; margin: .35rem 0 0; }
+.record-remote footer { display:grid; grid-template-columns: 1fr auto; gap:.75rem; align-items:stretch; }
+.record-remote-result { grid-column: 1 / -1; min-height: 1.5rem; margin:0; color:var(--scenario-text); }
+.record-remote-mark { min-height:4rem; font-size:1.35rem; justify-content:center; }
+.record-remote-pause { min-width:6rem; justify-content:center; }

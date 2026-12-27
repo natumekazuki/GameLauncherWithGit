@@ -59,66 +59,6 @@ public sealed class ScenarioScreenshotPlatform : IScenarioScreenshotPlatform
 #endif
     }
 
-    public Task<ScenarioScreenshotFrame> CaptureAsync(CaptureWindow target, CancellationToken cancellationToken = default)
-    {
-#if WINDOWS
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ArgumentNullException.ThrowIfNull(target);
-        cancellationToken.ThrowIfCancellationRequested();
-        ValidateTarget(target);
-        if (!GetClientRect(target.Handle, out var rect)) throw NativeError("クライアント領域を取得できませんでした。");
-        var origin = new Point();
-        if (!ClientToScreen(target.Handle, ref origin)) throw NativeError("クライアント領域の画面座標を取得できませんでした。");
-        var width = checked(rect.Right - rect.Left);
-        var height = checked(rect.Bottom - rect.Top);
-        var length = checked(checked(width * 4) * height);
-        if (width <= 0 || height <= 0) throw new InvalidOperationException("撮影対象に有効なクライアント領域がありません。");
-
-        nint screen = 0, memory = 0, bitmap = 0, previous = 0;
-        var bgra = new byte[length];
-        try
-        {
-            screen = GetDC(0);
-            if (screen == 0) throw NativeError("画面の取得に失敗しました。");
-            memory = CreateCompatibleDC(screen);
-            if (memory == 0) throw NativeError("撮影用DCを作成できませんでした。");
-            bitmap = CreateCompatibleBitmap(screen, width, height);
-            if (bitmap == 0) throw NativeError("撮影用ビットマップを作成できませんでした。");
-            previous = SelectObject(memory, bitmap);
-            if (previous == 0 || previous == -1) throw NativeError("撮影用ビットマップを選択できませんでした。");
-            ValidateTarget(target);
-            if (!BitBlt(memory, 0, 0, width, height, screen, origin.X, origin.Y, 0x00CC0020))
-                throw NativeError("画面の撮影に失敗しました。");
-            // GetDIBits requires the bitmap not to be selected into a DC.
-            var restored = SelectObject(memory, previous);
-            if (restored == 0 || restored == -1) throw NativeError("撮影用ビットマップを解除できませんでした。");
-            previous = 0;
-            var info = new BitmapInfo
-            {
-                Header = new BitmapInfoHeader
-                {
-                    Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(), Width = width, Height = -height,
-                    Planes = 1, BitCount = 32, SizeImage = (uint)length
-                }
-            };
-            if (GetDIBits(screen, bitmap, 0, (uint)height, bgra, ref info, 0) != height)
-                throw NativeError("撮影した画素を読み取れませんでした。");
-        }
-        finally
-        {
-            if (previous != 0 && previous != -1 && memory != 0) SelectObject(memory, previous);
-            if (bitmap != 0) DeleteObject(bitmap);
-            if (memory != 0) DeleteDC(memory);
-            if (screen != 0) ReleaseDC(0, screen);
-        }
-
-        // Freeze desktop pixels before yielding; PNG encoding and hashing must not delay capture.
-        return Task.Run(() => EncodeFrame(width, height, bgra, cancellationToken), cancellationToken);
-#else
-        throw Unsupported();
-#endif
-    }
-
     public async Task<ScenarioScreenshotFrame> CaptureGameWindowAsync(CaptureWindow target, CancellationToken cancellationToken = default)
     {
 #if WINDOWS
@@ -329,7 +269,6 @@ public sealed class ScenarioScreenshotPlatform : IScenarioScreenshotPlatform
     private delegate bool EnumWindowsProc(nint hwnd, nint data);
     private delegate nint SubclassProc(nint hwnd, uint message, nint wParam, nint lParam, nuint subclassId, nuint data);
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct BitmapInfoHeader
     {
         public uint Size; public int Width, Height; public ushort Planes, BitCount;
@@ -349,20 +288,14 @@ public sealed class ScenarioScreenshotPlatform : IScenarioScreenshotPlatform
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(nint hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(nint hwnd, StringBuilder text, int count);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool GetClientRect(nint hwnd, out Rect rect);
-    [DllImport("user32.dll", SetLastError = true)] private static extern bool ClientToScreen(nint hwnd, ref Point point);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool PrintWindow(nint hwnd, nint dc, uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out int value, int size);
-    [DllImport("user32.dll", SetLastError = true)] private static extern nint GetDC(nint hwnd);
-    [DllImport("user32.dll")] private static extern int ReleaseDC(nint hwnd, nint dc);
     [DllImport("gdi32.dll", SetLastError = true)] private static extern nint CreateCompatibleDC(nint dc);
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(nint dc);
-    [DllImport("gdi32.dll", SetLastError = true)] private static extern nint CreateCompatibleBitmap(nint dc, int width, int height);
     [DllImport("gdi32.dll", SetLastError = true)] private static extern nint CreateDIBSection(nint dc, ref BitmapInfo info, uint usage, out nint bits, nint section, uint offset);
     [DllImport("gdi32.dll")] private static extern bool GdiFlush();
     [DllImport("gdi32.dll", SetLastError = true)] private static extern nint SelectObject(nint dc, nint obj);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint obj);
-    [DllImport("gdi32.dll", SetLastError = true)] private static extern bool BitBlt(nint destination, int x, int y, int width, int height, nint source, int sourceX, int sourceY, uint operation);
-    [DllImport("gdi32.dll", SetLastError = true)] private static extern int GetDIBits(nint dc, nint bitmap, uint start, uint lines, [Out] byte[] bits, ref BitmapInfo info, uint usage);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool UnregisterHotKey(nint hwnd, int id);
     [DllImport("comctl32.dll", ExactSpelling = true, SetLastError = true)] private static extern bool SetWindowSubclass(nint hwnd, SubclassProc callback, nuint id, nuint data);

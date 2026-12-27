@@ -27,6 +27,52 @@ public sealed partial class SqliteGameLibraryStore
     private static string FormatScenarioId(long id) => id.ToString(CultureInfo.InvariantCulture);
     private string ScreenshotPath(string id) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_databasePath))!, "scenario-images", id + ".png");
 
+    public async Task SaveCaptureBookmarkAsync(ScreenshotTarget target, DateTimeOffset markedAt)
+    {
+        await EnsureInitializedAsync(default);
+        await using var connection = await OpenConnectionAsync(default);
+        await using var transaction = connection.BeginTransaction();
+        await using var save = CaptureCommand(connection, transaction, $"""
+            INSERT INTO CaptureBookmarks(SessionId,ReceiveSequence,MarkedAt)
+            SELECT e.SessionId,e.ReceiveSequence,$time FROM CaptureEvents e
+            JOIN CaptureSessions s ON s.Id=e.SessionId
+            WHERE s.CaptureGameId=$game AND e.SessionId=$session AND e.ReceiveSequence=$sequence
+                AND e.InputRole=1 AND {ScreenshotEventVisible}
+            ON CONFLICT(SessionId,ReceiveSequence) DO NOTHING
+            """, ("$game", target.CaptureGameId), ("$session", target.Event.SessionId),
+            ("$sequence", target.Event.Sequence), ("$time", markedAt.ToString("O")));
+        if (await save.ExecuteNonQueryAsync() == 1)
+            await BumpScenarioMaterialRevisionAsync(connection, transaction, target.CaptureGameId);
+        else
+        {
+            await using var check = CaptureCommand(connection, transaction, """
+                SELECT 1 FROM CaptureBookmarks b JOIN CaptureSessions s ON s.Id=b.SessionId
+                WHERE s.CaptureGameId=$game AND b.SessionId=$session AND b.ReceiveSequence=$sequence
+                """, ("$game", target.CaptureGameId), ("$session", target.Event.SessionId), ("$sequence", target.Event.Sequence));
+            if (await check.ExecuteScalarAsync() is null)
+                throw new InvalidOperationException("注目を残す本文が保存されていません。");
+        }
+        await transaction.CommitAsync();
+    }
+
+    public async Task<IReadOnlyList<CaptureBookmark>> GetCaptureBookmarksAsync(long recordId)
+    {
+        await EnsureInitializedAsync(default);
+        await using var connection = await OpenConnectionAsync(default);
+        await using var query = CaptureCommand(connection, null, $"""
+            SELECT b.SessionId,b.ReceiveSequence,b.MarkedAt FROM CaptureBookmarks b
+            JOIN CaptureSessions s ON s.Id=b.SessionId
+            JOIN CaptureEvents e ON e.SessionId=b.SessionId AND e.ReceiveSequence=b.ReceiveSequence
+            WHERE s.CaptureGameId=$game AND {ScreenshotEventVisible}
+            ORDER BY b.MarkedAt DESC,b.SessionId DESC,b.ReceiveSequence DESC
+            """, ("$game", recordId));
+        await using var reader = await query.ExecuteReaderAsync();
+        var result = new List<CaptureBookmark>();
+        while (await reader.ReadAsync())
+            result.Add(new(new(reader.GetInt64(0), reader.GetInt64(1)), DateTimeOffset.Parse(reader.GetString(2))));
+        return result;
+    }
+
     public async Task<ScenarioScreenshot> SaveScreenshotAsync(ScreenshotTarget target, ScreenshotImageData image, DateTimeOffset capturedAt, CancellationToken cancellationToken = default)
     {
         await _screenshotFilesLock.WaitAsync(cancellationToken);

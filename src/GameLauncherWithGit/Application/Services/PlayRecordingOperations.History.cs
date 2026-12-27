@@ -87,13 +87,19 @@ public sealed partial class PlayRecordingOperations
         bool changeLabel, long? labelId, bool changeSpeaker, string? speaker) =>
         ForGameAsync(gameId, expected, () => Store.CorrectCaptureItemAsync(expected.ProfileId, item, changeLabel, labelId, changeSpeaker, speaker));
 
-    public Task<PlayRecordingScreenshotResult> TakeScreenshotAsync(string gameId, PlayRecordingTarget expected) => ForGameAsync(gameId, expected, async () =>
+    public Task<PlayRecordingScreenshotResult> MarkAsync(string gameId, PlayRecordingTarget expected) =>
+        ForGameAsync(gameId, expected, () => MarkCoreAsync(expected));
+
+    internal Task<PlayRecordingScreenshotResult> MarkDesktopAsync(PlayRecordingTarget expected) =>
+        ForDesktopAsync(expected, false, () => MarkCoreAsync(expected));
+
+    private async Task<PlayRecordingScreenshotResult> MarkCoreAsync(PlayRecordingTarget expected)
     {
         RequireFormal(expected);
-        var result = await Screenshots.CaptureGameAsync(expected.ProfileId, expected.SessionId!.Value);
+        var result = await Screenshots.MarkAsync(expected.ProfileId, expected.SessionId!.Value);
         Capture.ChangeOperationVersion();
         return result;
-    });
+    }
 
     public Task<IReadOnlyList<PlayRecordingScreenshot>> GetScreenshotsAsync(string gameId, PlayRecordingTarget expected, CaptureEventKey key) =>
         ForGameAsync(gameId, expected, () => Screenshots.GetPlayScreenshotsAsync(expected.ProfileId, key));

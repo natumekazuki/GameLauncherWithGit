@@ -83,6 +83,12 @@ public sealed partial class SqliteGameLibraryStore
                 PRIMARY KEY(SessionId,ReceiveSequence,ImageId),
                 FOREIGN KEY(SessionId,ReceiveSequence) REFERENCES CaptureEvents(SessionId,ReceiveSequence) ON DELETE CASCADE);
             CREATE INDEX IF NOT EXISTS IX_CaptureEventImages_Image ON CaptureEventImages(ImageId);
+            CREATE TABLE IF NOT EXISTS CaptureBookmarks (
+                SessionId INTEGER NOT NULL,
+                ReceiveSequence INTEGER NOT NULL,
+                MarkedAt TEXT NOT NULL,
+                PRIMARY KEY(SessionId,ReceiveSequence),
+                FOREIGN KEY(SessionId,ReceiveSequence) REFERENCES CaptureEvents(SessionId,ReceiveSequence) ON DELETE CASCADE);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
         await EnsureScenarioSceneFlowSchemaAsync(connection, cancellationToken);

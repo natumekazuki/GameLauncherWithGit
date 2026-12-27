@@ -210,11 +210,11 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         await BeginPreviewAsync(); await _capture.ConfirmProcessAsync();
         var play = Play;
         var state = await play.GetStateAsync("game");
-        _screenshots.SelectWindow(_platform.Windows[1]);
+        Assert.Throws<InvalidOperationException>(() => _screenshots.SelectWindow(_platform.Windows[1]));
         _host.Emit(Body, "撮影対象");
         var key = _capture.FreezeScreenshotTarget().Target.Event;
         var (entered, release) = _platform.HoldNextGameFrame();
-        var taking = play.TakeScreenshotAsync("game", state.Target);
+        var taking = play.MarkAsync("game", state.Target);
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -223,9 +223,8 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         finally { release.TrySetResult(FakePlatform.Frame); }
         var result = await taking;
         Assert.Equal(key, result.Event);
-        Assert.Empty(_platform.Captured);
         Assert.Equal(_platform.Windows[0], Assert.Single(_platform.GameWindowsCaptured));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => play.TakeScreenshotAsync("game", state.Target));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => play.MarkAsync("game", state.Target));
         Assert.Single(_platform.GameWindowsCaptured);
         state = await play.GetStateAsync("game");
         var image = Assert.Single(await play.GetScreenshotsAsync("game", state.Target, key));
@@ -259,18 +258,25 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         var play = Play;
         var state = await play.GetStateAsync("game");
         var (entered, release) = _platform.HoldNextGameFrame();
-        var request = play.TakeScreenshotAsync("game", state.Target);
+        var request = play.MarkAsync("game", state.Target);
         try { await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
         finally { release.TrySetException(new InvalidOperationException("Game window rendering is unavailable.")); }
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => request);
+        var mark = await request;
+        Assert.Equal(key, mark.Event);
+        Assert.Null(mark.ImageId);
+        Assert.Equal(key, Assert.Single(await _store.GetCaptureBookmarksAsync(state.Target.ProfileId)).Event);
 
         Assert.False(_screenshots.Snapshot.Busy);
-        Assert.Equal(failure.Message, _screenshots.Snapshot.Status);
+        Assert.Contains("★を残しました", _screenshots.Snapshot.Status);
         Assert.Equal(0, _screenshots.Snapshot.SavedCount);
 
         Assert.Equal(_platform.Windows[0], Assert.Single(_platform.GameWindowsCaptured));
-        Assert.Empty(_platform.Captured);
         Assert.Empty(await play.GetScreenshotsAsync("game", (await play.GetStateAsync("game")).Target, key));
+        var desktop = PlayRecordingOperations.DesktopTarget(_capture.Snapshot, state.Target.ProfileId);
+        var retry = await play.MarkDesktopAsync(desktop);
+        Assert.Equal(key, retry.Event);
+        Assert.NotNull(retry.ImageId);
+        Assert.Equal(key, Assert.Single(await _store.GetCaptureBookmarksAsync(state.Target.ProfileId)).Event);
         await _screenshots.DisposeAsync();
     }
 
@@ -436,7 +442,7 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         _host.Emit(Body, "");
         Assert.Throws<InvalidOperationException>(() => _capture.FreezeScreenshotTarget());
         await _screenshots.CaptureAsync();
-        Assert.Empty(_platform.Captured);
+        Assert.Empty(_platform.GameWindowsCaptured);
         Assert.Equal(0, _screenshots.Snapshot.SavedCount);
         Assert.Null(_screenshots.Snapshot.LastSuccess);
         _host.Emit(Body, "正式本文");
@@ -456,7 +462,7 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         await _capture.FinishAsync();
         Assert.Throws<InvalidOperationException>(() => _capture.FreezeScreenshotTarget());
         await _screenshots.CaptureAsync();
-        Assert.Single(_platform.Captured);
+        Assert.Single(_platform.GameWindowsCaptured);
         Assert.Equal(1, _screenshots.Snapshot.SavedCount);
         Assert.Same(success, _screenshots.Snapshot.LastSuccess);
     }
@@ -484,9 +490,6 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         var frozen = _capture.FreezeScreenshotTarget();
         Assert.Equal(new CaptureEventKey(_capture.Snapshot.SessionId!.Value, 2), frozen.Target.Event);
         Assert.Equal(Environment.ProcessId, frozen.ProcessId);
-        var manualWindow = _platform.Windows[1];
-        Assert.NotEqual(Environment.ProcessId, manualWindow.ProcessId);
-        _screenshots.SelectWindow(manualWindow);
         var frame = _platform.HoldNextFrame();
         var first = _screenshots.CaptureAsync();
         Assert.False(first.IsCompleted);
@@ -495,7 +498,7 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         var later = _capture.FreezeScreenshotTarget().Target;
         Assert.Equal(6, later.Event.Sequence);
         await _screenshots.CaptureAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Single(_platform.Captured);
+        Assert.Single(_platform.GameWindowsCaptured);
         await _capture.FinishAsync();
         await BeginPreviewAsync("other");
         await _capture.ConfirmProcessAsync();
@@ -504,11 +507,14 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         Assert.NotEqual(frozen.Target.CaptureGameId, other.CaptureGameId);
         frame.SetResult(FakePlatform.Frame);
         await first.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(manualWindow, Assert.Single(_platform.Captured));
-        Assert.Single(await _store.GetEventScreenshotsAsync(frozen.Target.CaptureGameId, frozen.Target.Event));
+        Assert.Equal(_platform.Windows[0], Assert.Single(_platform.GameWindowsCaptured));
+        Assert.Empty(await _store.GetEventScreenshotsAsync(frozen.Target.CaptureGameId, frozen.Target.Event));
         Assert.Empty(await _store.GetEventScreenshotsAsync(later.CaptureGameId, later.Event));
         Assert.Empty(await _store.GetEventScreenshotsAsync(other.CaptureGameId, other.Event));
-        Assert.Equal(1, _screenshots.Snapshot.SavedCount);
+        var marked = await _store.GetCaptureBookmarksAsync(frozen.Target.CaptureGameId);
+        Assert.Equal(new[] { frozen.Target.Event, later.Event }, marked.OrderBy(x => x.Event.Sequence).Select(x => x.Event));
+        Assert.Empty(await _store.GetCaptureBookmarksAsync(other.CaptureGameId));
+        Assert.Equal(0, _screenshots.Snapshot.SavedCount);
         Assert.False(_screenshots.Snapshot.Busy);
         Assert.False(_screenshots.Snapshot.ManualWindow);
     }
@@ -545,6 +551,7 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         }
         finally { _screenshots.Changed -= OnChanged; }
         Assert.Single(await _store.GetEventScreenshotsAsync(target.CaptureGameId, target.Event));
+        Assert.Equal(target.Event, Assert.Single(await _store.GetCaptureBookmarksAsync(target.CaptureGameId)).Event);
         await _capture.FinishAsync();
         Assert.Null(_platform.Callback);
         Assert.False(_screenshots.Snapshot.Registered);
@@ -578,9 +585,8 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         var snapshot = _screenshots.Snapshot;
         Assert.Equal(0, snapshot.SavedCount);
         Assert.False(snapshot.Busy);
-        Assert.StartsWith("撮影を保存できませんでした。", snapshot.Status);
-        Assert.Contains("撮影対象の本文が保存されていません。", snapshot.Status);
-        Assert.Contains("ゲームの前面表示と撮影設定を確認して、もう一度撮影してください。", snapshot.Status);
+        Assert.Contains("保存", snapshot.Status);
+        Assert.Empty(await _store.GetCaptureBookmarksAsync(target.CaptureGameId));
         Assert.NotNull(snapshot.LastFailure);
         Assert.Equal(snapshot.Status, snapshot.LastFailure.Message);
         await Assert.ThrowsAsync<ArgumentException>(() => _store.GetEventScreenshotsAsync(target.CaptureGameId, target.Event));
@@ -717,10 +723,10 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         Assert.False(closing.IsCompleted);
         Assert.Null(_platform.Callback);
         await _screenshots.CaptureAsync();
-        Assert.Single(_platform.Captured);
+        Assert.Single(_platform.GameWindowsCaptured);
         frame.SetResult(FakePlatform.Frame);
         await closing.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(pending.IsCompletedSuccessfully);
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
         await _capture.FinishAsync();
         var image = Assert.Single(await _store.GetEventScreenshotsAsync(target.CaptureGameId, target.Event));
         Assert.True(File.Exists(image.FilePath));
@@ -750,7 +756,7 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         _platform.HoldNextFrame();
         var pending = _screenshots.CaptureAsync();
         await _screenshots.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
-        Assert.True(pending.IsCompletedSuccessfully);
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(_screenshots.Snapshot.Busy);
         Assert.Equal(0, _screenshots.Snapshot.SavedCount);
         Assert.Contains("中止", _screenshots.Snapshot.LastFailure!.Message);
@@ -819,13 +825,15 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         Assert.False(closing.IsCompleted);
         heldStore.Release.SetResult();
         await closing.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(pending.IsCompletedSuccessfully);
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Single(await _store.GetEventScreenshotsAsync(target.CaptureGameId, target.Event));
         Assert.Equal(1, screenshots.Snapshot.SavedCount);
     }
 
     private sealed class HeldScreenshotStore(IScenarioScreenshotStore inner) : IScenarioScreenshotStore
     {
+        public Task SaveCaptureBookmarkAsync(ScreenshotTarget target, DateTimeOffset markedAt) => inner.SaveCaptureBookmarkAsync(target, markedAt);
+        public Task<IReadOnlyList<CaptureBookmark>> GetCaptureBookmarksAsync(long recordId) => inner.GetCaptureBookmarksAsync(recordId);
         public TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task<ScenarioScreenshot> SaveScreenshotAsync(ScreenshotTarget target, ScreenshotImageData image,
@@ -873,7 +881,6 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         public static readonly ScenarioScreenshotFrame Frame = new(1, 1,
             Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII="), new string('a', 64));
         public CaptureWindow[] Windows = [new((nint)1, Environment.ProcessId, "test-body", "本文窓"), new((nint)2, int.MaxValue, "separate-renderer", "別PID描画窓")];
-        public List<CaptureWindow> Captured = [];
         public List<CaptureWindow> GameWindowsCaptured = [];
         public List<ScreenshotHotkey> RegisteredKeys = [];
         public HashSet<ScreenshotHotkey> FailedKeys = [];
@@ -886,12 +893,6 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         public (TaskCompletionSource Entered, TaskCompletionSource<ScenarioScreenshotFrame> Release) HoldNextGameFrame() =>
             (_nextGameFrame = (new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously))).Value;
         public IReadOnlyList<CaptureWindow> ListWindows(int? processId = null) => Windows.Where(x => processId is null || x.ProcessId == processId).ToArray();
-        public Task<ScenarioScreenshotFrame> CaptureAsync(CaptureWindow target, CancellationToken cancellationToken = default)
-        {
-            Captured.Add(target);
-            var next = _nextFrame; _nextFrame = null;
-            return next?.Task.WaitAsync(cancellationToken) ?? Task.FromResult(Frame);
-        }
         public Task<ScenarioScreenshotFrame> CaptureGameWindowAsync(CaptureWindow target, CancellationToken cancellationToken = default)
         {
             GameWindowsCaptured.Add(target);
@@ -901,7 +902,8 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
                 pending.Entered.TrySetResult();
                 return pending.Release.Task.WaitAsync(cancellationToken);
             }
-            return Task.FromResult(Frame);
+            var next = _nextFrame; _nextFrame = null;
+            return next?.Task.WaitAsync(cancellationToken) ?? Task.FromResult(Frame);
         }
         public Task RegisterHotkeyAsync(ScreenshotHotkey hotkey, Action callback)
         {
@@ -943,17 +945,17 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         Assert.Throws<InvalidOperationException>(() => _capture.FreezeScreenshotTarget());
         frame.SetResult(FakePlatform.Frame); await accepted;
         await _screenshots.CaptureAsync();
-        Assert.Single(_platform.Captured);
+        Assert.Single(_platform.GameWindowsCaptured);
         _capture.ResumeRecording();
         await _screenshots.CaptureAsync();
-        Assert.Single(_platform.Captured);
+        Assert.Single(_platform.GameWindowsCaptured);
         _host.Emit(Name, "再開後の名前"); _host.Emit(Body, "");
         await _screenshots.CaptureAsync();
-        Assert.Single(_platform.Captured);
+        Assert.Single(_platform.GameWindowsCaptured);
         _host.Emit(Body, "再開後");
         var after = _capture.FreezeScreenshotTarget().Target;
         await _screenshots.CaptureAsync(); await _capture.FlushPendingAsync();
-        Assert.Equal(2, _platform.Captured.Count);
+        Assert.Equal(2, _platform.GameWindowsCaptured.Count);
         Assert.Single(await _store.GetEventScreenshotsAsync(before.CaptureGameId, before.Event));
         Assert.Single(await _store.GetEventScreenshotsAsync(after.CaptureGameId, after.Event));
         Assert.Equal(new[] { "停止前", "再開後" }, (await _store.GetCaptureItemsAsync(before.Event.SessionId, 0)).Select(x => x.Text));

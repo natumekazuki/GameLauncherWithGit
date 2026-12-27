@@ -4,6 +4,8 @@ namespace GameLauncherWithGit.Infrastructure.Abstractions;
 
 public interface IScenarioScreenshotStore
 {
+    Task SaveCaptureBookmarkAsync(ScreenshotTarget target, DateTimeOffset markedAt);
+    Task<IReadOnlyList<CaptureBookmark>> GetCaptureBookmarksAsync(long recordId);
     Task<ScenarioScreenshot> SaveScreenshotAsync(ScreenshotTarget target, ScreenshotImageData image, DateTimeOffset capturedAt, CancellationToken cancellationToken = default);
     /// <summary>Lists attachments for an existing event in the given game. Missing events and wrong owners fail; a valid event may have no attachments.</summary>
     Task<IReadOnlyList<ScenarioScreenshot>> GetEventScreenshotsAsync(long captureGameId, CaptureEventKey key);
