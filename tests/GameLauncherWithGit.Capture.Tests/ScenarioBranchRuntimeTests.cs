@@ -603,6 +603,71 @@ public sealed class ScenarioBranchRuntimeTests : IAsyncDisposable
         await stub.StandardInput.WriteLineAsync("done");
     }
 
+    [Fact]
+    public async Task WaitingDesktopMarkStaysOnTheGestureBodyAndTheBranchRecord()
+    {
+        var repo = Directory.CreateDirectory(Path.Combine(_directory.FullName, "mark-repo")).FullName;
+        await RunGitAsync(repo, "init", "--initial-branch=a");
+        await RunGitAsync(repo, "commit", "--allow-empty", "-m", "fixture");
+        var profile = await AddGameAsync("game", repo);
+        var a = await AddGameAsync("root-a");
+        await AddGameAsync("root-b");
+        await PrepareAndConnectAsync("game");
+        await _capture.ConfirmProcessAsync();
+        var emit = _host.FreezeOutput();
+        emit("最初の合成本文");
+        var expected = PlayRecordingOperations.DesktopTarget(_capture.Snapshot, profile.Id);
+        Assert.Equal(a.Id, expected.HistoryRoot);
+        var first = _capture.FreezeScreenshotTarget().Target.Event;
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var occupying = _capture.RunOperationAsync(async () => { entered.TrySetResult(); await release.Task; });
+        Task<PlayRecordingScreenshotResult> marking;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            marking = _play.MarkDesktopAsync(expected);
+            emit("後から届いた合成本文");
+        }
+        finally { release.TrySetResult(); }
+        await occupying;
+        var result = await marking.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(first, result.Event);
+        Assert.Null(result.ImageId);
+        Assert.Equal(first, Assert.Single(await _store.GetCaptureBookmarksAsync(a.Id)).Event);
+        Assert.Empty(await _store.GetCaptureBookmarksAsync(profile.Id));
+    }
+
+    [Fact]
+    public async Task RemoteCommandsWaitingForTheGateDoNotApplyAfterDisconnect()
+    {
+        var profile = await AddGameAsync("game");
+        await PrepareAndConnectAsync("game");
+        await _capture.ConfirmProcessAsync();
+        _host.FreezeOutput()("切断前の合成本文");
+        var target = (await _play.GetCurrentStateAsync())!.Target;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var occupying = _capture.RunOperationAsync(async () => { entered.TrySetResult(); await release.Task; });
+        using var connection = new CancellationTokenSource();
+        Task marking;
+        Task pausing;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            marking = _play.MarkAsync("game", target, () => !connection.IsCancellationRequested);
+            pausing = _play.PauseAsync("game", target, () => !connection.IsCancellationRequested);
+            connection.Cancel();
+        }
+        finally { release.TrySetResult(); }
+        await occupying;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => marking);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pausing);
+        Assert.True(_capture.Snapshot.Recording);
+        Assert.Empty(await _store.GetCaptureBookmarksAsync(profile.Id));
+    }
+
     private async Task<CaptureProfile> AddGameAsync(string id, string? repository = null, bool enable = true)
     {
         await _store.UpsertAsync(new(id, id, "fixture.exe", repository, null, null, GameCardStatus.Unknown));

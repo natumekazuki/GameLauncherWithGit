@@ -1378,11 +1378,16 @@
         await RecordingOperations.PauseDesktopAsync(expected, pause);
         await ReadRecordingStateAsync();
     }, success: pause ? "記録を一時停止しました。" : "記録を再開しました。", failureLabel: pause ? "一時停止失敗" : "記録再開失敗");
-    private Task MarkPositionAsync(PlayRecordingTarget expected) => RunAsync(async () =>
+    private Task MarkPositionAsync(PlayRecordingTarget expected)
     {
-        var mark = await RecordingOperations.MarkDesktopAsync(expected);
-        _message = mark.ImageId is null ? "★を保存・画像なし" : "★と画像を保存";
-    }, failureLabel: "★の保存失敗");
+        if (_busy || _loading || _stop.IsCancellationRequested) return Task.CompletedTask;
+        var marking = RecordingOperations.MarkDesktopAsync(expected);
+        return RunAsync(async () =>
+        {
+            var mark = await marking;
+            _message = mark.ImageId is null ? "★を保存・画像なし" : "★と画像を保存";
+        }, failureLabel: "★の保存失敗", refreshScope: false);
+    }
     private Task StartRecordingAsync(PlayRecordingState displayed) => RunAsync(async () =>
     {
         await RecordingOperations.StartAsync(displayed.GameId!, displayed.Target);
