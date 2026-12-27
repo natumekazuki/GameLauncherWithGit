@@ -1,0 +1,10 @@
+.work-record-setup { display:grid; gap:1rem; }
+.work-record-setup :is(.launch-button,.secondary-button) { width:auto; justify-self:start; }
+.work-record-setup summary { cursor:pointer; }
+.work-record-setup h3 { margin:0 0 .5rem; font-size:1rem; }
+.work-record-setup-preview { padding:.8rem; background:var(--scenario-input); border-radius:.55rem; }
+.work-record-setup-preview p { margin:.25rem 0 .55rem; overflow-wrap:anywhere; }
+.work-record-setup-controls,.work-record-setup-rules { margin-top:.55rem; display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; }
+.work-record-setup select { max-width:100%; color:inherit; background:var(--scenario-input); border:1px solid var(--scenario-border); border-radius:.45rem; padding:.4rem; }
+.work-record-setup-source { display:grid; grid-template-columns:1fr auto; align-items:center; gap:.6rem; margin:.45rem 0; }
+.work-record-setup-source span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

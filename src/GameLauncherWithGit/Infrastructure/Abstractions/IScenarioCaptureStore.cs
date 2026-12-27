@@ -4,9 +4,15 @@ namespace GameLauncherWithGit.Infrastructure.Abstractions;
 
 public interface IScenarioCaptureStore
 {
+    Task<ScenarioWorkOverview> GetWorkOverviewAsync(long workId);
+    Task<ScenarioWorkPage> GetWorkPageAsync(long workId, ScenarioWorkRows mode, string? search = null,
+        string? speaker = null, CapturePosition? before = null);
+    Task<IReadOnlyList<ScenarioWorkEntry>> GetWorkContextAsync(long workId, ScenarioWorkEntry selected);
+    Task RemoveWorkBookmarkAsync(long workId, CaptureEventKey key);
     Task<CaptureProfile> GetOrCreateCaptureProfileAsync(string gameId);
     Task<IReadOnlyList<CaptureProfile>> GetCaptureProfilesAsync();
     Task<CaptureProfile?> FindCaptureProfileAsync(string gameId);
+    Task<CaptureProfile?> FindRetainedCaptureProfileAsync(long id);
     Task SaveCaptureProfileAsync(CaptureProfile profile);
     /// <summary>Returns the profile's shared classification definitions for a profile or record ID.</summary>
     Task<IReadOnlyList<CaptureLabel>> GetCaptureLabelsAsync(long profileId);

@@ -82,6 +82,7 @@
         @notificationContent
     }
     <nav class="home-navigation" aria-label="ランチャー">
+        <a class="secondary-button utility-icon-button" href="/capture" title="記録一覧" aria-label="記録一覧"><CaptureIcon Name="History" /></a>
         <button type="button" id="home-settings-button" class="secondary-button utility-icon-button" title="設定" aria-label="設定" @onclick="OpenSettingsAsync" disabled="@(_isStartupChecking || _isCardSizeSaving)"><CaptureIcon Name="Settings" /></button>
         <button type="button" class="secondary-button utility-icon-button" title="ヘルプ" aria-label="ヘルプ" @onclick="OpenHelp"><span aria-hidden="true" class="home-help-icon">?</span></button>
     </nav>
@@ -285,7 +286,7 @@
                 <button type="button" class="launch-button home-labeled-action" @onclick="() => LaunchAsync(selected)"
                         title="@GetLaunchButtonTitle(selected)" disabled="@IsLaunchDisabled(selected)"
                         aria-disabled="@(_isLaunching ? "true" : null)"><CaptureIcon Name="Play" /> 起動する</button>
-                <a class="secondary-button home-labeled-action" href="@GetScenarioUrl(selected.Id)"><CaptureIcon Name="History" /> シナリオを見る</a>
+                <a class="secondary-button home-labeled-action" href="@GetScenarioUrl(selected.Id)"><CaptureIcon Name="History" /> 記録を見る</a>
                 <button type="button" class="secondary-button" @onclick="() => OpenEditEditor(selected)"
                         disabled="@(!HasLoadedSaveLinks(selected.Id))">ゲーム設定</button>
                 <button type="button" class="secondary-button" data-dialog-dismiss @onclick="CloseGameDetails">閉じる</button>
@@ -4037,8 +4038,12 @@
     /// <summary>Reports live capture for this registration only, independent of its next-launch preference.</summary>
     private static string GetCurrentRecordingLabel(CaptureSnapshot capture, string gameId) =>
         !string.Equals(capture.Profile?.GameId, gameId, StringComparison.OrdinalIgnoreCase) ? "記録していません"
+            : capture.RecordingDestinationUnresolved ? "記録先のGitブランチを確認"
+            : capture.RecordingProblem ? "記録の再試行が必要"
             : capture.Recording ? "記録中"
             : capture.Paused ? "一時停止"
+            : capture.Preview && capture.Connected ? "プレビューを確認"
+            : capture.Connecting || capture.NeedsProcess ? "記録の準備中"
             : "記録していません";
 
     private GameCardItem? GetSelectedGame() => _selectedGameId is null
