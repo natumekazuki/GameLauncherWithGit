@@ -82,6 +82,7 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
         var image = Assert.Single(await _store.GetEventScreenshotsAsync(state.Target.HistoryRoot, key));
         Assert.Equal(image.ImageId, result.ImageId);
         Assert.Equal(FakePlatform.Frame.PngBytes, await _store.ReadEventScreenshotPngAsync(state.Target.HistoryRoot, key, image.ImageId));
+        await _capture.FlushPendingAsync();
         await Assert.ThrowsAsync<InvalidOperationException>(() => _store.ReadEventScreenshotPngAsync(state.Target.HistoryRoot,
             key with { Sequence = key.Sequence + 1 }, image.ImageId));
         await _capture.FinishAsync();

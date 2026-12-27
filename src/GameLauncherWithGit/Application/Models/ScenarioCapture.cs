@@ -39,7 +39,6 @@ public sealed record CaptureSource(uint ProcessId, ulong Address, ulong Context,
 public sealed record CaptureReceived(long Sequence, DateTimeOffset ReceivedAt, CaptureSource Source, string Text,
     CaptureRole Role, long? LabelId = null);
 public sealed record CaptureSegment(int Start, int Length, CaptureKind? Kind, string? Speaker = null);
-public sealed record CaptureManualPart(long? LabelId, string? Speaker);
 public sealed record CapturePosition(long SessionId, long Sequence, int Offset) : IComparable<CapturePosition>
 {
     public int CompareTo(CapturePosition? other) => other is null ? 1

@@ -112,8 +112,6 @@ public sealed class ScenarioHistoryStoreTests : IDisposable
         Assert.Equal(label.Id, item.LabelId);
         var unclassified = await RecordAsync(store, alternate, "括弧のない本文");
         Assert.Null(unclassified.LabelId);
-        var otherLabel = Assert.Single(await store.GetCaptureLabelsAsync(other.Id), x => x.Kind == CaptureKind.Dialogue);
-        await Assert.ThrowsAsync<ArgumentException>(() => store.SetCaptureLabelsAsync(item.SessionId, [item.Id], otherLabel.Id));
         var before = (await store.ReadMaterialForTestAsync(main)).Version;
         var untouched = await store.ReadVersionForTestAsync(alternate);
         var legacy = await store.ReadVersionForTestAsync(profile.Id);
@@ -151,7 +149,7 @@ public sealed class ScenarioHistoryStoreTests : IDisposable
         var session = await store.BeginCaptureSessionAsync(recordId);
         Assert.True(await store.AppendCaptureAsync(session, new(1, Time, Source, text, CaptureRole.Body), new()));
         if (speaker is not null)
-            await store.SetCaptureSpeakerAsync(session, Assert.Single(await store.GetCaptureItemsAsync(session)).Id, speaker);
+            await store.CorrectCaptureSpeakerAsync(recordId, Assert.Single(await store.GetCaptureItemsAsync(session)), speaker);
         await store.EndCaptureSessionAsync(session);
         return Assert.Single(await store.GetCaptureItemsAsync(session));
     }

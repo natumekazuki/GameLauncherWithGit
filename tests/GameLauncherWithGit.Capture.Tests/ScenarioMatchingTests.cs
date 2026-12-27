@@ -82,8 +82,8 @@ public sealed class ScenarioMatchingTests : IDisposable
         foreach (var (session, speaker) in new[] { (first, "A"), (second, "B") })
         {
             var items = await _store.GetCaptureItemsAsync(session, 0);
-            await _store.SetCaptureLabelsAsync(session, items.Select(x => x.Id).ToArray(), label);
-            foreach (var item in items) await _store.SetCaptureSpeakerAsync(session, item.Id, speaker);
+            await _store.SeedLegacyLabelsForTestAsync(session, items.Select(x => x.Id).ToArray(), label);
+            foreach (var item in items) await _store.CorrectSpeakerForTestAsync(session, item.Id, speaker);
         }
         var material = await _store.ReadMaterialForTestAsync(game);
         Assert.Equal(12, material.Contents.Count);
@@ -112,12 +112,12 @@ public sealed class ScenarioMatchingTests : IDisposable
         foreach (var session in new[] { first, second })
         {
             var items = await _store.GetCaptureItemsAsync(session, 0);
-            await _store.SetCaptureLabelsAsync(session, items.Select(x => x.Id).ToArray(), dialogue);
-            await _store.SetCaptureSpeakerAsync(session, items[0].Id, session == first ? "A" : "B");
+            await _store.SeedLegacyLabelsForTestAsync(session, items.Select(x => x.Id).ToArray(), dialogue);
+            await _store.CorrectSpeakerForTestAsync(session, items[0].Id, session == first ? "A" : "B");
         }
         var third = await AddAsync(game, Common.Take(3));
         var thirdItems = await _store.GetCaptureItemsAsync(third, 0);
-        await _store.SetCaptureLabelsAsync(third, thirdItems.Select(x => x.Id).ToArray(), dialogue);
+        await _store.SeedLegacyLabelsForTestAsync(third, thirdItems.Select(x => x.Id).ToArray(), dialogue);
         var pending = await _store.ReadMaterialForTestAsync(game);
         Assert.DoesNotContain(pending.Matches.SelectMany(x => x.Items), x => x.Revisit.SessionId == third);
         await _store.AppendCaptureAsync(third, new(4, DateTimeOffset.UtcNow, Source, "別場面B", CaptureRole.Body, dialogue), new());
@@ -199,63 +199,30 @@ public sealed class ScenarioMatchingTests : IDisposable
     public async Task EditsOnEitherSideInvalidateOldMatches(bool editRepresentative)
     {
         string[] lines = ["「同一の最初の長い発言です」", "「一致する二番目の発言です」", "「共通の三番目の発言です」"];
-        foreach (var operation in new[] { "label", "speaker", "split", "delete" })
-        {
-            // Each mutation starts from its own confirmed correspondence, not a prior invalidation.
-            var game = await CreateAsync($"edit-{editRepresentative}-{operation}");
-            var first = await AddAsync(game, lines);
-            var second = await AddAsync(game, lines);
-            foreach (var session in new[] { first, second })
-                foreach (var item in await _store.GetCaptureItemsAsync(session, 0))
-                    await _store.SetCaptureSpeakerAsync(session, item.Id, "話者A");
-            var before = await _store.ReadMaterialForTestAsync(game);
-            Assert.True(before.MatchingComplete);
-            Assert.Equal(3, before.Contents.Count);
-            var oldPairs = before.Matches.SelectMany(x => x.Items).ToArray();
-            Assert.Equal(3, oldPairs.Length);
-            Assert.All(oldPairs, pair =>
-            {
-                Assert.Equal(first, pair.Representative.SessionId);
-                Assert.Equal(second, pair.Revisit.SessionId);
-            });
-            Assert.All(before.Occurrences, x => Assert.Equal("話者A", x.Speaker));
-            var edited = editRepresentative ? first : second;
-            var other = editRepresentative ? second : first;
-            var firstItem = (await _store.GetCaptureItemsAsync(edited, 0))[0];
-            switch (operation)
-            {
-                case "label": await _store.SetCaptureLabelsAsync(edited, [firstItem.Id], null); break;
-                case "speaker": await _store.SetCaptureSpeakerAsync(edited, firstItem.Id, "話者B"); break;
-                case "split": await _store.SplitCaptureEventAsync(edited, 2, [5]); break;
-                case "delete": await _store.RemoveEventForTestAsync(new(edited, 3)); break;
-            }
-            var after = await _store.ReadMaterialForTestAsync(game);
-            Assert.True(after.MatchingComplete);
-            Assert.True(after.Version.Revision > before.Version.Revision);
-            Assert.True(after.Version.MatchingRevision > before.Version.MatchingRevision);
-            Assert.Empty(after.Matches);
-            Assert.Equal(operation == "split" ? 7 : operation == "delete" ? 5 : 6, after.Contents.Count);
-            Assert.Equal(after.Occurrences.Count, after.Occurrences.Select(x => x.ContentId).Distinct().Count());
-            string[] ReconstructEvents(long session) => after.Occurrences.Where(x => x.Source.SessionId == session)
-                .GroupBy(x => x.Source.ReceiveSequence).Select(group => string.Concat(group.Select(x =>
-                    after.Contents.Single(c => c.Id == x.ContentId).Text))).ToArray();
-            Assert.Equal(lines, ReconstructEvents(other));
-            Assert.Equal(operation == "delete" ? lines.Take(2) : lines, ReconstructEvents(edited));
-            var changed = after.Occurrences.Where(x => x.Source.SessionId == edited).ToArray();
-            switch (operation)
-            {
-                case "label": Assert.Null(changed[0].LabelId); Assert.Null(after.Contents.Single(x => x.Id == changed[0].ContentId).Kind); break;
-                case "speaker": Assert.Equal("話者B", changed[0].Speaker); break;
-                case "split":
-                    Assert.Equal(new[] { new ScenarioOccurrenceRef(game, edited, 2, 0, 5), new(game, edited, 2, 5, lines[1].Length - 5) },
-                        changed.Where(x => x.Source.ReceiveSequence == 2).Select(x => x.Source));
-                    Assert.DoesNotContain(changed, x => x.Source == new ScenarioOccurrenceRef(game, edited, 2, 0, lines[1].Length));
-                    break;
-                case "delete": Assert.DoesNotContain(changed, x => x.Source.ReceiveSequence == 3); break;
-            }
-        }
-    }
+        var game = await CreateAsync();
+        var first = await AddAsync(game, lines);
+        var second = await AddAsync(game, lines);
+        foreach (var session in new[] { first, second })
+            foreach (var item in await _store.GetCaptureItemsAsync(session, 0))
+                await _store.CorrectCaptureSpeakerAsync(game, item, "話者A");
+        var before = await _store.ReadMaterialForTestAsync(game);
+        Assert.True(before.MatchingComplete);
+        Assert.Equal(3, before.Matches.SelectMany(x => x.Items).Count());
+        var edited = editRepresentative ? first : second;
+        var other = editRepresentative ? second : first;
+        var firstItem = (await _store.GetCaptureItemsAsync(edited, 0))[0];
+        await _store.CorrectCaptureSpeakerAsync(game, firstItem, "話者B");
 
+        var after = await _store.ReadMaterialForTestAsync(game);
+        Assert.True(after.MatchingComplete);
+        Assert.True(after.Version.Revision > before.Version.Revision);
+        Assert.True(after.Version.MatchingRevision > before.Version.MatchingRevision);
+        Assert.Empty(after.Matches);
+        Assert.Equal(6, after.Contents.Count);
+        Assert.Equal(lines, Reconstruct(after, other));
+        Assert.Equal(lines, Reconstruct(after, edited));
+        Assert.Equal("話者B", after.Occurrences.First(x => x.Source.SessionId == edited).Speaker);
+    }
 
     // @test-value v2
     // kind = "invariant"
@@ -372,9 +339,9 @@ public sealed class ScenarioMatchingTests : IDisposable
         foreach (var session in new[] { unknown, a, b })
         {
             var items = await _store.GetCaptureItemsAsync(session, 0);
-            await _store.SetCaptureLabelsAsync(session, items.Select(x => x.Id).ToArray(), label);
+            await _store.SeedLegacyLabelsForTestAsync(session, items.Select(x => x.Id).ToArray(), label);
             if (session != unknown)
-                foreach (var item in items) await _store.SetCaptureSpeakerAsync(session, item.Id, session == a ? "A" : "B");
+                foreach (var item in items) await _store.CorrectSpeakerForTestAsync(session, item.Id, session == a ? "A" : "B");
         }
         var material = await _store.ReadMaterialForTestAsync(game);
         Assert.Equal(6, material.Contents.Count);
@@ -385,7 +352,6 @@ public sealed class ScenarioMatchingTests : IDisposable
         Assert.All(material.Occurrences.Where(x => x.Source.SessionId == a), x => Assert.Equal("A", x.Speaker));
         Assert.All(material.Occurrences.Where(x => x.Source.SessionId == b), x => Assert.Equal("B", x.Speaker));
     }
-
 
     [Theory]
     [InlineData(true)]

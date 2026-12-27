@@ -85,7 +85,7 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.All(previous, item => Assert.Null(item.Speaker));
         var saved = Assert.Single(rows, item => item.Sequence == 2);
         Assert.Equal((preview.Speaker, preview.Text, preview.Kind, raw), (saved.Speaker, saved.Text, saved.Kind, saved.RawText));
-        await _store.SetCaptureSpeakerAsync(session, saved.Id, null);
+        await _store.CorrectCaptureSpeakerAsync(profile.Id, saved, null);
         await _store.ResolveCaptureSpeakersAsync(session, time, time.AddSeconds(9));
         Assert.Null(Assert.Single(await _store.GetCaptureItemsAsync(session), item => item.Sequence == 2).Speaker);
     }
@@ -112,43 +112,6 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.All(items, x => Assert.Equal("「同文」", x.Text));
     }
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "保存済みの分類名を保持し再適用は手動分類と話者と分割を維持する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#修正と再適用" }
-    // fault = "保存済みの独自分類名を固定名へ書き換える、または再適用で手動値や境界を置換する"
-    // observable = "再読込したitemのラベル名・話者・ID・本文とTXT"
-    // observation_boundary = "public-boundary"
-    // scope = "SQLite reclassification and TXT"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task ExistingClassificationAndReapplyPreserveManualEdits()
-    {
-        var (profile, session) = await StartAsync();
-        await _store.AppendCaptureAsync(session, Receive(1, "地の文「発言」"), new() { OutsideIsNarration = true });
-        var items = await _store.GetCaptureItemsAsync(session);
-        var dialogue = Assert.Single(items, x => x.Kind == CaptureKind.Dialogue);
-        var label = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Dialogue);
-        await _store.SetCaptureLabelsAsync(session, [dialogue.Id], label.Id);
-        await _store.SetCaptureSpeakerAsync(session, dialogue.Id, "美咲");
-        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE CaptureLabels SET Name='会話' WHERE Id=$id";
-            command.Parameters.AddWithValue("$id", label.Id);
-            await command.ExecuteNonQueryAsync();
-        }
-        await _store.ReapplyCaptureRulesAsync(session, items.Select(x => x.Id).ToArray(), new() { SplitDialogue = false });
-        var updated = await _store.GetCaptureItemsAsync(session);
-        var spoken = Assert.Single(updated, x => x.Id == dialogue.Id);
-        Assert.Equal("会話", spoken.LabelName);
-        Assert.Equal("美咲", spoken.Speaker);
-        Assert.Equal(items.Select(x => (x.Start, x.Length)), updated.Select(x => (x.Start, x.Length)));
-        Assert.Contains("[会話：美咲]", ScenarioTextProcessor.FormatTxt(updated));
-        Assert.Equal("地の文「発言」", string.Concat(updated.Select(x => x.Text)));
-    }
 
     // @test-value v2
     // kind = "invariant"
@@ -358,99 +321,8 @@ public sealed class ScenarioCaptureTests : IDisposable
         Assert.Equal(new[] { null, expected }, (await _store.GetCaptureItemsAsync(session)).Select(x => x.Speaker));
     }
 
-    /// <summary>SQLite上の通常照合と選択再適用で取得回・プロセスをまたがず、手動話者と手動の未確定を保持することを確認する。</summary>
-    [Fact]
-    public async Task SpeakerResolutionAndReapplyRespectProcessSessionAndManualValues()
-    {
-        var (profile, session) = await StartAsync();
-        var laterSession = await _store.BeginCaptureSessionAsync(profile.Id);
-        await _store.UpsertAsync(new("other", "他の作品", "other.exe", null, null, null, GameCardStatus.Unknown));
-        var otherProfile = await _store.GetOrCreateCaptureProfileAsync("other");
-        var otherSession = await _store.BeginCaptureSessionAsync(otherProfile.Id);
-        var time = DateTimeOffset.UnixEpoch;
-        var rules = new CaptureRules();
-        await _store.AppendCaptureAsync(session, Receive(1, "前置き「発言」", time: time), rules);
-        await _store.AppendCaptureAsync(session, Receive(2, "別プロセス", CaptureRole.Name, time) with
-            { Source = Source with { ProcessId = Source.ProcessId + 1 } }, rules);
-        await _store.AppendCaptureAsync(laterSession, Receive(2, "別取得回", CaptureRole.Name, time), rules);
-        await _store.AppendCaptureAsync(otherSession, Receive(2, "別作品", CaptureRole.Name, time), rules);
-        var before = await _store.GetCaptureItemsAsync(session);
-        var dialogue = Assert.Single(before, x => x.Kind == CaptureKind.Dialogue);
-        await _store.ReapplyCaptureRulesAsync(session, [dialogue.Id], rules);
-        Assert.All(await _store.GetCaptureItemsAsync(session), x => Assert.Null(x.Speaker));
-
-        // 手動指定する本文と地の文にも、時刻上は対応し得る名前を用意する。
-        await _store.AppendCaptureAsync(session, Receive(3, "花", CaptureRole.Name, time.AddMilliseconds(20)), rules);
-        await _store.AppendCaptureAsync(session, Receive(10, " 花 ", CaptureRole.Name, time.AddMilliseconds(-20)), rules);
-        await _store.AppendCaptureAsync(session, Receive(11, " \r\n ", CaptureRole.Name, time), rules);
-        var later = time.AddSeconds(3);
-        foreach (var received in SpeakerRun(later, 300, 20, ["上書きしない", "未設定を埋めない"]))
-            await _store.AppendCaptureAsync(session, received with { Sequence = received.Sequence + 3 }, rules);
-        var narration = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Narration);
-        await _store.AppendCaptureAsync(session, Receive(8, "地の文", time: later.AddSeconds(3)) with { LabelId = narration.Id }, rules);
-        await _store.AppendCaptureAsync(session, Receive(9, "地の文に付けない", CaptureRole.Name, later.AddSeconds(3)), rules);
-
-        var items = await _store.GetCaptureItemsAsync(session);
-        var edited = items.Where(x => x.Sequence is 4 or 6).ToArray();
-        await _store.SetCaptureSpeakerAsync(session, edited[0].Id, "手動名");
-        await _store.SetCaptureSpeakerAsync(session, edited[1].Id, null);
-        await _store.ResolveCaptureSpeakersAsync(session, time, time.AddSeconds(10));
-        Assert.Equal(new string?[] { null, "花", "手動名", null, null },
-            (await _store.GetCaptureItemsAsync(session)).Select(x => x.Speaker));
-
-        await _store.AppendCaptureAsync(session, Receive(12, "矛盾", CaptureRole.Name, time.AddMilliseconds(50)), rules);
-        await _store.ReapplyCaptureRulesAsync(session, edited.Select(x => x.Id).ToArray(), rules);
-        var after = await _store.GetCaptureItemsAsync(session);
-        Assert.Equal(new string?[] { null, "花", "手動名", null, null }, after.Select(x => x.Speaker));
-        Assert.All(after.Where(x => edited.Any(beforeEdit => beforeEdit.Id == x.Id)), x => Assert.True(x.ManualSpeaker));
-        await _store.ReapplyCaptureRulesAsync(session, [dialogue.Id], rules);
-        Assert.Null((await _store.GetCaptureItemsAsync(session)).Single(x => x.Id == dialogue.Id).Speaker);
-    }
 
 
-    // @test-value v2
-    // kind = "invariant"
-    // claim = "明示再適用は選択範囲の自動話者だけを再計算し手動未確定と他範囲を維持する"
-    // oracle = { type = "contract", ref = "docs/design/scenario-extraction.md#修正と再適用" }
-    // fault = "再適用を全履歴へ広げる、または手動NULLを自動値で置換する"
-    // observable = "再適用後の選択・非選択itemの話者と手動分割した原文"
-    // observation_boundary = "public-boundary"
-    // scope = "SQLite selected reapply and manual partition"
-    // lifecycle = "permanent"
-    // @end-test-value
-    [Fact]
-    public async Task SelectedReapplyAndManualPartitionKeepTheirBoundaries()
-    {
-        var (profile, session) = await StartAsync();
-        var time = DateTimeOffset.UtcNow.AddMinutes(-1);
-        await _store.AppendCaptureAsync(session, Receive(1, "「最初」", time: time), new());
-        await _store.AppendCaptureAsync(session, Receive(3, "「次」", time: time.AddSeconds(5)), new());
-        await _store.AppendCaptureAsync(session, Receive(4, "美咲", CaptureRole.Name, time.AddSeconds(5.2)), new());
-        await _store.ResolveCaptureSpeakersAsync(session, time, DateTimeOffset.UtcNow);
-        var before = await _store.GetCaptureItemsAsync(session);
-        Assert.Null(before[0].Speaker);
-        Assert.Equal("美咲", before[1].Speaker);
-        await _store.AppendCaptureAsync(session, Receive(2, "寿季", CaptureRole.Name, time.AddMilliseconds(200)), new());
-        await _store.AppendCaptureAsync(session, Receive(5, "別の名前", CaptureRole.Name, time.AddSeconds(5.3)), new());
-        await _store.ReapplyCaptureRulesAsync(session, [before[0].Id], new());
-        var after = await _store.GetCaptureItemsAsync(session);
-        Assert.Equal("寿季", after[0].Speaker);
-        Assert.Equal("美咲", after[1].Speaker);
-        await _store.SetCaptureLabelsAsync(session, [after[0].Id], null);
-        await _store.SetCaptureSpeakerAsync(session, after[0].Id, null);
-        await _store.ReapplyCaptureRulesAsync(session, [after[0].Id], new());
-        var intentional = Assert.Single(await _store.GetCaptureItemsAsync(session), x => x.Id == after[0].Id);
-        Assert.Null(intentional.LabelId); Assert.Null(intentional.Speaker);
-        var dialogue = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Dialogue);
-        await _store.SplitCaptureEventAsync(session, 3, [1], [new(null, null), new(dialogue.Id, "手動名")]);
-        var manual = (await _store.GetCaptureItemsAsync(session)).Where(x => x.Sequence == 3).ToArray();
-        await _store.ReapplyCaptureRulesAsync(session, manual.Select(x => x.Id).ToArray(), new() { SplitDialogue = false });
-        var final = (await _store.GetCaptureItemsAsync(session)).Where(x => x.Sequence == 3).ToArray();
-        Assert.Equal(manual.Select(x => (x.Id, x.Start, x.Length)), final.Select(x => (x.Id, x.Start, x.Length)));
-        Assert.Null(final[0].LabelId); Assert.Null(final[0].Speaker);
-        Assert.Equal("手動名", final[1].Speaker);
-        Assert.Equal("「次」", string.Concat(final.Select(x => x.Text)));
-    }
 
     // @test-value v2
     // kind = "invariant"

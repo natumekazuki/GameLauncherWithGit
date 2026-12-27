@@ -62,4 +62,26 @@ public sealed partial class SqliteGameLibraryStore
         await remove.ExecuteNonQueryAsync();
         await transaction.CommitAsync();
     }
+
+    internal async Task SeedLegacyLabelsForTestAsync(long session, IReadOnlyCollection<long> items, long label)
+    {
+        await using var connection = await OpenConnectionAsync(default);
+        await using var transaction = connection.BeginTransaction();
+        foreach (var item in items)
+        {
+            await using var command = CaptureCommand(connection, transaction, """
+                UPDATE CaptureItems SET HasManualLabel=1,ManualLabelId=$label WHERE SessionId=$session AND Id=$item
+                """, ("$label", label), ("$session", session), ("$item", item));
+            await command.ExecuteNonQueryAsync();
+        }
+        await transaction.CommitAsync();
+    }
+
+    internal async Task CorrectSpeakerForTestAsync(long session, long item, string speaker)
+    {
+        await using var connection = await OpenConnectionAsync(default);
+        var record = await CaptureOwnerAsync(connection, null, session);
+        var row = await FindCaptureItemAsync(connection, null, record, item);
+        await CorrectCaptureSpeakerAsync(record, row!, speaker);
+    }
 }

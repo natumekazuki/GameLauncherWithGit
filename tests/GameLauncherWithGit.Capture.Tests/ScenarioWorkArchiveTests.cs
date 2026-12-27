@@ -113,7 +113,7 @@ public sealed class ScenarioWorkArchiveTests : IAsyncDisposable
         await _store.AppendCaptureAsync(session, new(1, DateTimeOffset.UtcNow, Source, "PRIVATE-unclassified", CaptureRole.Body), rules);
         var item = Assert.Single(await _store.GetCaptureItemsAsync(session));
         Assert.Null(item.Kind);
-        await _store.CorrectCaptureItemAsync(work, item, false, null, true, "PRIVATE-corrected-name");
+        await _store.CorrectCaptureSpeakerAsync(work, item, "PRIVATE-corrected-name");
         var first = await _store.ExportWorkArchivesAsync(work, _database.DirectoryPath, ScenarioWorkArchiveFormat.CloudStructure);
         using var cloud = ZipFile.OpenRead(first.CloudStructure!);
         var attributed = Assert.Single(await RowsAsync(cloud, "occurrences.jsonl"));

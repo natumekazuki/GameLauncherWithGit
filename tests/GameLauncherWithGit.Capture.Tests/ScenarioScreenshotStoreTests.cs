@@ -30,16 +30,16 @@ public sealed class ScenarioScreenshotStoreTests : IDisposable
         _store.AppendCaptureAsync(session, new(sequence, Time.AddSeconds(-sequence), Source, text, role), new());
 
     [Fact]
-    public async Task DeduplicatesPixelsAndPreservesLinksAcrossRepartition()
+    public async Task DeduplicatesPixelsAndPreservesLinksForOneReceiveWithSeveralRows()
     {
         var (game, session) = await StartAsync();
-        await Append(session, 1, "前本文後");
+        await Append(session, 1, "「合成の最初の本文」「合成の次の本文」");
         await Append(session, 2);
         var first = await _store.SaveScreenshotAsync(new(game, new(session, 1)), Image(), Time);
         var repeat = await _store.SaveScreenshotAsync(new(game, new(session, 1)), Image(), Time.AddMinutes(1));
         var second = await _store.SaveScreenshotAsync(new(game, new(session, 2)), Image(), Time.AddMinutes(2));
         await _store.SaveScreenshotAsync(new(game, new(session, 1)), Image('b'), Time.AddMinutes(3));
-        await _store.SplitCaptureEventAsync(session, 1, [1, 3]);
+        Assert.Equal(2, (await _store.GetCaptureItemsAsync(session)).Count(row => row.Sequence == 1));
         Assert.Equal(first.ImageId, repeat.ImageId);
         Assert.Equal(Time, repeat.CapturedAt);
         Assert.Equal(first.ImageId, second.ImageId);

@@ -518,7 +518,7 @@
     {
         var work = _profile?.Id;
         if (work is null || _detail != detail) return;
-        await Store.CorrectCaptureItemAsync(detail.RecordId, detail.Item, false, null, true, _speakerInput);
+        await Store.CorrectCaptureSpeakerAsync(detail.RecordId, detail.Item, _speakerInput);
         var context = await Store.GetWorkContextAsync(work.Value, detail);
         if (!Current(version)) return;
         _context = context;
