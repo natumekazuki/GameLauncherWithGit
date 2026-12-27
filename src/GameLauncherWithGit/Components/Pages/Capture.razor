@@ -11,8 +11,9 @@
 <PageTitle>作品の記録</PageTitle>
 <div class="work-record">
     <header class="work-record-header">
-        <a class="secondary-button capture-icon-button" href="/" aria-label="ゲーム一覧"><CaptureIcon Name="Back" /></a>
-        <h1>@(_game?.Title ?? "作品の記録")</h1>
+        <a class="secondary-button capture-icon-button" href="@(_game is null && _profile is not null ? "/capture" : "/")"
+           aria-label="@(_game is null && _profile is not null ? "記録一覧" : "ゲーム一覧")"><CaptureIcon Name="Back" /></a>
+        <h1>@(WorkTitle ?? "作品の記録")</h1>
         @if (_game is not null)
         {
             var displayed = _live;
@@ -20,6 +21,7 @@
             <button type="button" class="launch-button" disabled="@(_busy || !CanMark)" @onclick="() => MarkAsync(displayed)">★ 残す</button>
             <button type="button" class="secondary-button" disabled="@_busy" @onclick="OpenSetupAsync">@SetupActionLabel</button>
         }
+        else if (_profile is not null) { <span class="work-record-status">登録解除済み</span> }
     </header>
 
     @if (_loadFailed)
@@ -30,17 +32,18 @@
     {
         <ScenarioLoading Label="読み込み中" />
     }
-    else if (_game is null)
+    else if (WorkTitle is null)
     {
-        @if (GameId is not null) { <p role="status">作品が見つかりません。</p> }
+        @if (GameId is not null || RecordId is not null) { <p role="status">作品が見つかりません。</p> }
         else
         {
             <ul class="work-record-list">
-                @foreach (var entry in _profiles.Where(x => x.GameId is not null))
+                @foreach (var entry in _profiles)
                 {
-                    <li><a class="secondary-button" href="@($"/capture?gameId={Uri.EscapeDataString(entry.GameId!)}")">@entry.Title</a></li>
+                    <li><a class="secondary-button" href="@RecordUrl(entry)">@entry.Title@(entry.GameId is null ? "（登録解除済み）" : "")</a></li>
                 }
             </ul>
+            @if (_profiles.Count == 0) { <p role="status">保存された記録はありません。</p> }
         }
     }
     else
@@ -55,6 +58,10 @@
         @if (_dialog == Dialog.None && (_error ?? _message) is { } feedback)
         {
             <div class="work-record-alert" role="@(_error is null ? "status" : "alert")">@feedback</div>
+        }
+        @if (IsOurCapture && _live.RecordingDestinationUnresolved)
+        {
+            <p role="status">記録を再開するには、対象リポジトリで記録するGitブランチへ切り替えてください。</p>
         }
         @if (_pane == Pane.Overview)
         {
@@ -131,7 +138,7 @@
     }
 </div>
 
-@if (_game is not null && _dialog != Dialog.None)
+@if (WorkTitle is not null && _dialog != Dialog.None)
 {
     <div class="editor-overlay">
         <section class="work-record-dialog" role="dialog" aria-modal="true" aria-labelledby="record-dialog-title" tabindex="-1">
@@ -143,16 +150,16 @@
             @if (_error is not null) { <p role="alert">@_error</p> }
             @if (_dialog == Dialog.Export)
             {
-                <strong>@_game.Title</strong>
+                <strong>@WorkTitle</strong>
                 <div class="work-record-actions">
                     <button type="button" class="launch-button" data-dialog-initial disabled="@_busy" @onclick="() => ExportAsync(ScenarioWorkArchiveFormat.Both)">両方のZIP</button>
                     <button type="button" class="secondary-button" disabled="@_busy" @onclick="() => ExportAsync(ScenarioWorkArchiveFormat.LocalOnlyFull)">ローカル完全版</button>
                     <button type="button" class="secondary-button" disabled="@_busy" @onclick="() => ExportAsync(ScenarioWorkArchiveFormat.CloudStructure)">クラウド構造版</button>
                 </div>
             }
-            else if (_dialog == Dialog.Setup)
+            else if (_dialog == Dialog.Setup && _game is { } game)
             {
-                <WorkRecordSetup GameId="@_game.Id" Snapshot="@_live" Profile="@_profile" Busy="@_busy"
+                <WorkRecordSetup GameId="@game.Id" Snapshot="@_live" Profile="@_profile" Busy="@_busy"
                                  Run="RunSetupAsync" Finish="CloseDialog" />
             }
             else if (_detail is { } detail)
@@ -196,6 +203,7 @@
 
 @code {
     [SupplyParameterFromQuery(Name = "gameId")] public string? GameId { get; set; }
+    [SupplyParameterFromQuery(Name = "recordId")] public long? RecordId { get; set; }
 
     private enum Pane { Overview, Bookmarks, Speakers, Text }
     private enum Dialog { None, Setup, Export, Detail }
@@ -221,11 +229,12 @@
     private bool _loading, _loadFailed, _busy, _detailPhotoFailed;
     private int _routeVersion;
 
+    private string? WorkTitle => _game?.Title ?? _profile?.Title;
+    private static string RecordUrl(CaptureProfile profile) => profile.GameId is { } gameId
+        ? $"/capture?gameId={Uri.EscapeDataString(gameId)}" : $"/capture?recordId={profile.Id}";
     private bool IsOurCapture => _game is not null && _live.Profile?.GameId == _game.Id && _live.PlayGameId == _game.Id;
     private bool CanMark => IsOurCapture && _live.Recording && CaptureService.OperationState.LastBody is { Sequence: > 0 };
-    private bool RecordingFailure => _game is not null && _live.Profile?.GameId == _game.Id
-        && (_live.Status.Contains("失敗", StringComparison.Ordinal) || _live.Status.Contains("切断", StringComparison.Ordinal)
-            || _live.Status.Contains("確定できません", StringComparison.Ordinal));
+    private bool RecordingFailure => _game is not null && _live.Profile?.GameId == _game.Id && _live.RecordingProblem;
     private string RecordingStatus => RecordingFailure ? _live.Status :
         IsOurCapture ? _live.Paused ? "一時停止" : _live.Recording ? CanMark ? "記録中" : "本文待ち"
             : _live.Preview || _live.Connecting || _live.NeedsProcess ? "準備中" : "記録していません"
@@ -244,6 +253,7 @@
     {
         var version = ++_routeVersion;
         var id = GameId;
+        var retainedId = RecordId;
         _loading = true;
         _busy = _loadFailed = false;
         _game = null;
@@ -260,9 +270,10 @@
         try
         {
             var game = id is null ? null : await Library.FindByIdAsync(id, _lifetime.Token);
-            var profile = game is null ? null : await Store.FindCaptureProfileAsync(game.Id);
+            var profile = game is not null ? await Store.FindCaptureProfileAsync(game.Id)
+                : id is null && retainedId is { } retained ? await Store.FindRetainedCaptureProfileAsync(retained) : null;
             var overview = profile is null ? null : await Task.Run(() => Store.GetWorkOverviewAsync(profile.Id));
-            var profiles = id is null ? await Store.GetCaptureProfilesAsync() : [];
+            var profiles = id is null && retainedId is null ? await Store.GetCaptureProfilesAsync() : [];
             if (_lifetime.IsCancellationRequested || version != _routeVersion) return;
             (_game, _profile, _overview, _profiles) = (game, profile, overview, profiles);
             _live = CaptureService.Snapshot;
@@ -358,6 +369,12 @@
     private async Task ReadRowsAsync(int version, bool append)
     {
         if (_profile is not { } profile) return;
+        if (!append)
+        {
+            _rows = [];
+            _before = null;
+            _photos.Clear();
+        }
         var mode = _pane == Pane.Bookmarks ? ScenarioWorkRows.Bookmarks : _speaker is not null ? ScenarioWorkRows.Speaker : ScenarioWorkRows.Text;
         var search = mode == ScenarioWorkRows.Text ? _search : null;
         var speaker = _speaker?.Speaker;
@@ -366,7 +383,6 @@
         if (!Current(version)) return;
         _rows = append ? [.. _rows, .. page.Items] : page.Items;
         _before = page.Before;
-        if (!append) _photos.Clear();
         if (mode != ScenarioWorkRows.Bookmarks) return;
         foreach (var row in page.Items.Where(x => x.ImageCount > 0))
         {
@@ -386,10 +402,12 @@
 
     private Task ExportAsync(ScenarioWorkArchiveFormat format) => RunAsync(async version =>
     {
-        if (_game is not { } game) return;
+        var game = _game;
+        var profile = _profile;
+        if (game is null && profile is null) return;
         var folder = await Picker.PickFolderPathAsync("書き出し先フォルダー", _lifetime.Token);
         if (folder is null || !Current(version)) return;
-        var profile = _profile ?? await Store.GetOrCreateCaptureProfileAsync(game.Id);
+        profile ??= await Store.GetOrCreateCaptureProfileAsync(game!.Id);
         if (!Current(version)) return;
         await Task.Run(() => Media.ExportWorkArchivesAsync(profile.Id, folder, format, _lifetime.Token));
         if (!Current(version)) return;
@@ -401,6 +419,7 @@
     private Task OpenSetupAsync() => RunAsync(async version =>
     {
         if (_game is not { } game) return;
+        _dialog = Dialog.Setup;
         if (RecordingFailure && _profile?.HasConfirmedRecordingSetup == true)
         {
             var state = await Recording.GetCurrentStateAsync();
@@ -408,10 +427,9 @@
             if (state?.GameId == game.Id && state.CanStart)
             {
                 await Recording.StartAsync(game.Id, state.Target);
-                return;
+                if (Current(version)) CloseDialog();
             }
         }
-        if (Current(version)) _dialog = Dialog.Setup;
     }, "再接続できません。記録設定を確認してください。");
 
     private Task RunSetupAsync(Func<Task> action) => RunAsync(async version =>

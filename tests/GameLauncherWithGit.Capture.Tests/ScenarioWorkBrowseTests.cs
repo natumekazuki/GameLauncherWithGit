@@ -58,6 +58,20 @@ public sealed class ScenarioWorkBrowseTests : IAsyncDisposable
         Assert.Equal(2, (await _store.GetWorkPageAsync(work, ScenarioWorkRows.Text)).Items.Count);
     }
 
+    [Fact]
+    public async Task RemovingRegistrationKeepsTheRetainedWorkAndItsBranchRecordsReachable()
+    {
+        var work = await CreateWorkAsync("one");
+        var branch = await _store.GetOrCreateBranchRecordIdAsync(work, "synthetic-repository", "refs/heads/fiction");
+        await CaptureAsync(branch, "登録解除前の合成本文");
+        Assert.Null(await _store.FindRetainedCaptureProfileAsync(work));
+        await _store.DeleteAsync("one");
+        var retained = Assert.IsType<CaptureProfile>(await _store.FindRetainedCaptureProfileAsync(work));
+        Assert.Null(retained.GameId);
+        Assert.Null(await _store.FindRetainedCaptureProfileAsync(branch));
+        Assert.Equal("登録解除前の合成本文", Assert.Single((await _store.GetWorkPageAsync(retained.Id, ScenarioWorkRows.Text)).Items).Item.Text);
+    }
+
     private async Task<long> CreateWorkAsync(string id)
     {
         await _store.UpsertAsync(new(id, id, "fixture.exe", null, null, null, GameCardStatus.Unknown));

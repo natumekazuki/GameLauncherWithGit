@@ -6,7 +6,7 @@ namespace GameLauncherWithGit.Application.Services;
 
 public sealed partial class ScenarioCaptureService
 {
-    private const string UnknownRecord = "現在の Git ブランチの記録対象を確定できません。";
+    private const string UnknownRecord = CaptureSnapshot.UnresolvedRecordingDestination;
     private readonly ScenarioRecordTargetResolver? _recordTargets;
     private readonly Task _targetMonitorTask;
     private CaptureProfile? _playProfile;
