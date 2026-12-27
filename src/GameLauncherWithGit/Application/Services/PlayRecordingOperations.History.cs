@@ -87,13 +87,26 @@ public sealed partial class PlayRecordingOperations
         bool changeLabel, long? labelId, bool changeSpeaker, string? speaker) =>
         ForGameAsync(gameId, expected, () => Store.CorrectCaptureItemAsync(expected.ProfileId, item, changeLabel, labelId, changeSpeaker, speaker));
 
-    public Task<PlayRecordingScreenshotResult> TakeScreenshotAsync(string gameId, PlayRecordingTarget expected) => ForGameAsync(gameId, expected, async () =>
+    internal async Task<PlayRecordingScreenshotResult> MarkAsync(string gameId, PlayRecordingTarget expected, Func<bool>? isAllowed = null)
+    {
+        var frozen = Screenshots.FreezeBookmark(expected.HistoryRoot, expected.SessionId);
+        return await ForGameAsync(gameId, expected, () => MarkCoreAsync(expected, frozen, isAllowed));
+    }
+
+    internal async Task<PlayRecordingScreenshotResult> MarkDesktopAsync(PlayRecordingTarget expected)
+    {
+        var frozen = Screenshots.FreezeBookmark(expected.HistoryRoot, expected.SessionId);
+        return await ForDesktopAsync(expected, false, () => MarkCoreAsync(expected, frozen));
+    }
+
+    private async Task<PlayRecordingScreenshotResult> MarkCoreAsync(PlayRecordingTarget expected, FrozenBookmark frozen, Func<bool>? isAllowed = null)
     {
         RequireFormal(expected);
-        var result = await Screenshots.CaptureGameAsync(expected.ProfileId, expected.SessionId!.Value);
+        RequireRemoteConnection(isAllowed);
+        var result = await Screenshots.MarkAsync(frozen);
         Capture.ChangeOperationVersion();
         return result;
-    });
+    }
 
     public Task<IReadOnlyList<PlayRecordingScreenshot>> GetScreenshotsAsync(string gameId, PlayRecordingTarget expected, CaptureEventKey key) =>
         ForGameAsync(gameId, expected, () => Screenshots.GetPlayScreenshotsAsync(expected.ProfileId, key));

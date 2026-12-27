@@ -1,400 +1,167 @@
+@using GameLauncherWithGit.Application.Models
 @using GameLauncherWithGit.Application.Services
+@using GameLauncherWithGit.Infrastructure.PlayRecordingWeb
+@using Microsoft.Extensions.Logging
+@inject PlayRecordingWebSession WebSession
+@inject PlayRecordingOperations Operations
+@inject ILogger<PlayRecordingPanel> Logger
 @implements IAsyncDisposable
 
-<div class="play-recording">
-    <div class="play-shell @(_compactLayout ? "play-shell--compact" : null)" data-play-recording-workspace @key="_shellKey">
-        <header class="play-header" hidden="@CompactDetail">
-            @if (!_statusError && _state is { } current)
-            {
-                <div class="play-toolbar">
-                    <h1>@current.Title</h1>
-                    <div class="play-header-result">@ControlResult(ForDisplay(current))</div>
-                </div>
-            }
-            else
-            {
-                <h1>プレイ記録</h1>
-            }
-        </header>
-
-        @if (_statusError)
+@{
+    var displayed = _readError ? null : _state;
+    var connection = _connection;
+    var controls = (displayed?.GameId, displayed?.Target.RecordId, displayed?.Target.SessionId, displayed?.Target.ScopeVersion);
+}
+<div class="record-remote" aria-busy="@_busy" @key="_connection">
+    <header>
+        <h1>@(displayed?.Title ?? "プレイ記録")</h1>
+        <span role="status">@Status</span>
+    </header>
+    <section class="record-remote-text" aria-label="最新本文" aria-live="polite">
+        @if (_latest is { } latest && !_readError)
         {
-            <div class="play-panel play-stack">
-                <div><CaptureFailureDetails Label="記録の取得失敗" Detail="記録対象を読み込めませんでした。再読込してください。" Web="true" /></div>
-                <div><button type="button" class="scenario-action play-labeled-button" @onclick="RefreshAsync" disabled="@_busy"><CaptureIcon Name="Refresh" />再読込</button></div>
-            </div>
-        }
-        @if (_state is not { } displayed)
-        {
-            if (!_statusError && _statusLoading)
+            @if (latest.Speaker is { Length: > 0 } speaker)
             {
-                <ScenarioLoading Label="記録対象を読み込み中…" />
+                <strong>@speaker</strong>
             }
-            else if (!_statusError && _statusLoaded)
-            {
-                <p role="status">PCのプレイ対象を待っています。</p>
-            }
+            <p>@latest.Text</p>
         }
-        else
+        else if (_readError)
         {
-            var workspaceTarget = ForDisplay(displayed);
-            var overlay = _finishConfirmation is not null;
-            <div class="play-workspace" hidden="@_statusError" aria-busy="@Bool(_busy)">
-                <div class="play-body">
-                    @if (_finishConfirmation is { } confirmation && displayed.CanFinish) { @FinishPrompt(workspaceTarget, displayed, confirmation) }
-                    <div class="play-nav-line" hidden="@CompactDetail" inert="@overlay">
-                        @if (_compactLayout)
-                        {
-                            @RecordingStatus(displayed)
-                        }
-                        <nav class="play-nav" aria-label="記録内容">
-                            <button type="button" class="scenario-action" aria-pressed="@Pressed(Pane.Text)" disabled="@_busy" @onclick="() => SelectPaneAsync(workspaceTarget, Pane.Text)">本文</button>
-                            <button type="button" class="scenario-action play-labeled-button" aria-pressed="@Pressed(Pane.Paths)" disabled="@_busy" @onclick="() => SelectPaneAsync(workspaceTarget, Pane.Paths)"><CaptureIcon Name="Flow" />フロー</button>
-                        </nav>
-                        @if (!_compactLayout)
-                        {
-                            <div class="play-recording-strip" role="group" aria-label="記録操作">
-                                @RecordingStatus(displayed)
-                                <div class="play-recording-actions">
-                                    @RecordingControls(workspaceTarget, displayed)
-                                </div>
-                            </div>
-                        }
-                    </div>
-                    <div class="play-view" hidden="@(_pane != Pane.Text)" inert="@overlay">
-                        @TextPane
-                    </div>
-                    <div class="play-view" hidden="@(_pane != Pane.Paths)" inert="@overlay">
-                        @if (_pane == Pane.Paths || _graph is not null) { @PathsPane }
-                    </div>
-                </div>
-                @if (_compactLayout && !CompactDetail)
-                {
-                    <div class="play-compact-dock" role="group" aria-label="記録操作" inert="@overlay">
-                        @RecordingControls(workspaceTarget, displayed)
-                    </div>
-                }
-            </div>
+            <button type="button" class="scenario-action" disabled="@_busy" @onclick="RefreshAsync">再読込</button>
         }
-    </div>
+    </section>
+    <footer @key="controls">
+        <p role="status" class="record-remote-result">@(_error ?? _result)</p>
+        <button type="button" class="scenario-action scenario-action--primary record-remote-mark"
+                disabled="@(_busy || _readError || displayed?.CanTakeScreenshot != true)"
+                @onclick="() => ActAsync(displayed!, connection, mark: true)">★ 残す</button>
+        <button type="button" class="scenario-action record-remote-pause"
+                disabled="@(_busy || _readError || displayed?.CanFinish != true)"
+                @onclick="() => ActAsync(displayed!, connection, mark: false)">@(displayed?.Paused == true ? "再開" : "一時停止")</button>
+    </footer>
 </div>
 
 @code {
-    /// <summary>直近の操作結果を現在のレイアウトに合わせて表示する。</summary>
-    private RenderFragment ControlResult(DisplayTarget target) => @<text>
-        @if (_actionError is { } error)
-        {
-            <div class="play-control-result"><CaptureFailureDetails Label="@error.Label" Detail="@error.Detail" Web="true" /></div>
-        }
-        else if (_screenshotResult is { } shot)
-        {
-            <div class="play-control-result">
-                <span class="capture-failure-announcement" role="status">ゲーム画像を保存しました。</span>
-                <button type="button" class="scenario-action play-labeled-button" aria-label="撮影した本文・画像へ" disabled="@ControlsDisabled" @onclick="() => OpenCapturedEventAsync(target, shot)"><CaptureIcon Name="Image" />撮影結果</button>
-            </div>
-        }
-    </text>;
+    private readonly CancellationTokenSource _lifetime = new();
+    private PlayRecordingState? _state;
+    private CaptureTextItem? _latest;
+    private bool _loaded, _busy, _readError, _disposed;
+    private string? _result, _error;
+    private long _connection, _publication;
+    private bool Current(long connection) => !_disposed && WebSession.IsConnectionCurrent(connection);
+    private string Status => _readError ? "取得失敗" : !_loaded ? "接続中" : _state switch
+    {
+        null => "プレイ待ち",
+        { Paused: true } => "一時停止",
+        { Recording: true, CanTakeScreenshot: true } => "記録中",
+        { Recording: true } => "本文待ち",
+        _ => "記録していません"
+    };
 
-    private RenderFragment RecordingStatus(PlayRecordingState state) => @<div class="play-record-state">
-        <span role="status">@ScenarioRecordingBar.StatusLabel(RecordingDisplay)</span>
-    </div>;
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender) _ = FollowAsync(_lifetime.Token);
+    }
 
-    private RenderFragment RecordingControls(DisplayTarget target, PlayRecordingState state) => @<text>
-        @if (_compactLayout || state.CanFinish)
+    private async Task FollowAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
         {
-            <button type="button" class="scenario-action scenario-action--primary" aria-label="ゲームを撮影" @ref="_screenshotButton"
-                    disabled="@(ControlsDisabled || !state.CanTakeScreenshot)" @onclick="() => TakeScreenshotAsync(target)">
-                @if (!_compactLayout) { <CaptureIcon Name="Camera" /> }撮影
-            </button>
+            await InvokeAsync(RefreshAsync);
+            while (await timer.WaitForNextTickAsync(token))
+                await InvokeAsync(RefreshAsync);
         }
-        @if (state.CanStart)
-        {
-            <button type="button" class="scenario-action scenario-action--primary" disabled="@ControlsDisabled" @onclick="() => StartRecordingAsync(target)">記録を開始</button>
-        }
-        else if (_pane == Pane.Paths && state.RangeStart is not null && state.PendingRange is null)
-        {
-            <button type="button" class="scenario-action" disabled="@(ControlsDisabled || !state.CanEndRange)" @onclick="() => EndRangeAsync(target)">末尾を固定</button>
-        }
-        else if (state.CanStartRange && _rangeDraft is null && !_pickingRange)
-        {
-            <button type="button" class="scenario-action" @ref="_startRangeButton" disabled="@ControlsDisabled" @onclick="() => StartRangeAsync(target)">区間を開始</button>
-        }
-        <button type="button" class="scenario-action" @ref="_finishButton" disabled="@ControlsDisabled" popovertarget="play-recording-tools" aria-haspopup="dialog">その他</button>
-        <section id="play-recording-tools" class="play-row-actions play-recording-tools" popover="auto" role="dialog" aria-label="記録のその他の操作">
-            <div class="play-stack">
-                @if (state.CanFinish)
-                {
-                    <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide"
-                            disabled="@ControlsDisabled" @onclick="() => state.Paused ? ResumeRecordingAsync(target) : PauseRecordingAsync(target)">@(state.Paused ? "記録を再開" : "記録を一時停止")</button>
-                    <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide"
-                            disabled="@(ControlsDisabled || !state.Recording || state.Paused)" @onclick="() => BreakLivePathAsync(target)">次の本文から別経路</button>
-                }
-                @if (_pane == Pane.Paths && (state.RangeStart is not null || state.PendingRange is not null))
-                {
-                    <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide" disabled="@ControlsDisabled" @onclick="() => CancelRangeAsync(target)">区間を取り消す</button>
-                }
-                @if (state.CanFinish)
-                {
-                    <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide" disabled="@ControlsDisabled" @onclick="() => RequestFinishAsync(target, state)">記録を終了</button>
-                }
-                <button type="button" class="scenario-action" popovertarget="play-recording-tools" popovertargetaction="hide">閉じる</button>
-            </div>
-        </section>
-    </text>;
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (InvalidOperationException) when (_disposed) { }
+    }
 
-    private RenderFragment FinishPrompt(DisplayTarget target, PlayRecordingState state, FinishConfirmation confirmation) => @<div class="play-finish-layer">
-        <div class="play-panel play-stack" role="group" aria-label="記録終了の確認" @onkeydown="e => HandleEscape(target, e, CloseFinishConfirmation)">
-            <p class="play-finish-impact" @ref="_finishImpact" tabindex="-1">「@confirmation.Title」の記録を終了します。@(confirmation.HasUnsavedRange ? "未保存の区間があります。" : "")</p>
-            <div class="play-actions">
-                @if (confirmation.HasUnsavedRange)
-                {
-                    <button type="button" class="scenario-action scenario-action--primary" disabled="@(ControlsDisabled || (_rangeDraft is null && state.PendingRange is null && !state.CanEndRange))" @onclick="() => OpenFinishSaveAsync(target, confirmation)">保存して終了</button>
-                }
-                <button type="button" class="scenario-action play-labeled-button" disabled="@ControlsDisabled" @onclick="() => FinishRecordingAsync(target, confirmation)"><CaptureIcon Name="Stop" />@(confirmation.HasUnsavedRange ? "破棄して終了" : "記録を終了")</button>
-                <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => EditWorkspace(target, CloseFinishConfirmation)">戻る</button>
-            </div>
-        </div>
-    </div>;
+    private static bool SameRecording(PlayRecordingState? a, PlayRecordingState? b) =>
+        (a?.GameId, a?.Target.RecordId, a?.Target.SessionId, a?.Target.ScopeVersion) ==
+        (b?.GameId, b?.Target.RecordId, b?.Target.SessionId, b?.Target.ScopeVersion);
 
-    private RenderFragment RangeEditor => @<text>
-        @if (_rangeDraft is { } draft)
+    private async Task RefreshAsync()
+    {
+        if (_disposed || _busy) return;
+        var publication = ++_publication;
+        var connection = WebSession.ConnectionVersion;
+        if (_connection != connection)
         {
-            var target = ForDisplay(_state!);
-            <section class="scenario-range-toolbar play-stack" @key="draft" tabindex="-1" @ref="_rangeEditorHeading" aria-label="区間の保存">
-                <ScenarioRangeDraftEditor Name="@draft.Name" Tags="@draft.Tags"
-                    ExistingNames="@(_ranges?.Select(range => range.Name) ?? [])" Web="true"
-                    NameChanged="value => EditWorkspace(target, () => { if (ReferenceEquals(draft, _rangeDraft)) draft.Name = value; })"
-                    TagsChanged="value => EditWorkspace(target, () => { if (ReferenceEquals(draft, _rangeDraft)) draft.Tags = value; })"
-                    AvailableTags="_rangeTags" SuggestedTags="_speakers" Disabled="ControlsDisabled" AutoFocus="draft.AutoFocus" Finish="_finishAfterRangeSave"
-                    Save="() => SaveRangeAsync(target, draft)"
-                    Discard="() => DiscardRangeEditorAsync(target, draft)" />
-            </section>
+            _connection = connection;
+            _state = null;
+            _latest = null;
+            _loaded = _readError = false;
+            _error = _result = null;
+            StateHasChanged();
         }
-    </text>;
+        bool CanPublish() => publication == _publication && Current(connection);
+        if (!Current(connection)) return;
 
-    private RenderFragment TextPane => @<section class="play-panel play-stack" aria-labelledby="play-text-title">
-        @{ var target = ForDisplay(_state!); }
-        <h2 id="play-text-title" class="capture-failure-announcement">本文</h2>
-        @if (_textError && _galleryItem is null)
+        var before = (_state, _latest, _loaded, _readError, _error, _result);
+        try
         {
-            <div class="play-text-failure play-actions">
-                <CaptureFailureDetails Label="本文取得失敗" Detail="本文を更新して再試行してください。" Web="true" />
-                <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => RefreshTextAsync(target)">再試行</button>
-            </div>
-        }
-        @if (_rangesError && !CompactDetail)
-        {
-            <div class="play-text-failure play-actions">
-                <CaptureFailureDetails Label="区間の取得失敗" Detail="本文の区間情報を確認できません。表示済みの情報は更新されていません。" Web="true" />
-                <button type="button" class="scenario-action" disabled="@ControlsDisabled"
-                        @onclick="() => ReadForDisplayedTargetAsync(target, LoadRangesAsync)">区間を再取得</button>
-            </div>
-        }
-        @if (!CompactDetail)
-        {
-            var appliedFilters = new[]
+            var state = await Operations.GetCurrentStateAsync();
+            if (!CanPublish()) return;
+            var same = SameRecording(_state, state);
+            CaptureTextItem? latest = null;
+            if (state is { GameId.Length: > 0, Target.RecordId: not null } current)
             {
-                _speakerSearch is not null ? $"話者：{_speakerSearch}" : null,
-                _textSearch is not null ? $"本文：{_textSearch}" : null,
-                _unregisteredOnly ? "区間未登録" : null,
-            }.OfType<string>().ToArray();
-            <div class="play-list-top">
-                @if (!_compactLayout)
-                {
-                    <button type="button" class="scenario-action play-labeled-button" disabled="@_busy" @onclick="() => JumpToLatestAsync(target)"><CaptureIcon Name="Follow" />最新へ</button>
-                }
-                @if (appliedFilters.Length > 0)
-                {
-                    <div class="play-applied-filters" role="group" aria-label="適用中の条件">
-                        @foreach (var filter in appliedFilters)
-                        {
-                            <span title="@filter">@filter</span>
-                        }
-                    </div>
-                }
-                <button type="button" class="scenario-action play-labeled-button play-text-tools-button" data-filtered="@(appliedFilters.Length > 0 ? "true" : null)" @ref="_textToolsButton"
-                        popovertarget="play-text-tools" aria-haspopup="dialog">
-                    <CaptureIcon Name="Search" />検索
-                </button>
-            </div>
-            <section id="play-text-tools" class="play-row-actions play-text-tools" popover="auto" role="dialog" aria-label="検索">
-                <form class="play-search" @onsubmit="() => SearchTextsAsync(target)" @onsubmit:preventDefault>
-                    <input class="scenario-focus" role="searchbox" enterkeyhint="search" aria-label="本文で検索" placeholder="本文" @bind="_textSearchInput" @bind:event="oninput" disabled="@_busy" />
-                    <input class="scenario-focus" role="searchbox" enterkeyhint="search" aria-label="話者で検索" placeholder="話者" @bind="_speakerSearchInput" @bind:event="oninput" disabled="@_busy" />
-                    <button type="submit" class="scenario-action" disabled="@_busy">検索</button>
-                </form>
-                @if (_galleryItem is null)
-                {
-                    <div class="play-actions">
-                        <button type="button" class="scenario-action play-icon-button" title="本文を更新" aria-label="本文を更新" disabled="@_busy" @onclick="() => RefreshTextAsync(target)"><CaptureIcon Name="Refresh" /></button>
-                        <button type="button" class="scenario-action" aria-pressed="@Bool(_unregisteredOnly)" disabled="@_busy"
-                                @onclick="() => ToggleUnregisteredAsync(target)">区間未登録</button>
-                    </div>
-                }
-                <div class="play-actions play-tool-footer">
-                    @if (_compactLayout)
-                    {
-                        <button type="button" class="scenario-action" disabled="@_busy" @onclick="() => JumpToLatestAsync(target)">最新へ</button>
-                    }
-                    <button type="button" class="scenario-action" popovertarget="play-text-tools" popovertargetaction="hide">閉じる</button>
-                </div>
-            </section>
-        }
-        <div class="play-text-work" data-detail-open="@(_galleryItem is not null ? "true" : null)">
-        <div class="play-text-scroll scenario-focus" @ref="_textScroller" tabindex="0" aria-label="本文一覧" data-scenario-feed-revision="@_livePageRevision"
-             data-scenario-older="@(_nextBefore is not null && !_textError ? "true" : null)">
-        @if (_textItems is null)
-        {
-            @if (_textLoading && !_textError) { <ScenarioLoading Label="本文を読み込み中…" /> }
-        }
-        else if (_textItems.Count == 0)
-        {
-            @if (!_textError) { <p>@(_textSearch is not null || _speakerSearch is not null || _unregisteredOnly ? "一致する本文はありません。" : "本文はありません。")</p> }
-        }
-            <CaptureRangeFeed @key="target.Workspace" Items="@(_textItems ?? [])" Ranges="@(_ranges ?? [])" RangeName="range => RangeName(range.Id)"
-                DraftStart="@(_rangeDraft?.Selection.Start ?? _state?.RangeStart ?? _first?.StartPosition)" DraftEnd="@(_rangeDraft?.Selection.End ?? _first?.EndPosition)"
-                AvailableTags="_rangeTags" SuggestedTags="_speakers" Disabled="@(ControlsDisabled || _textError)"
-                CanEdit="@(!_pickingRange && _rangeDraft is null && _state?.RangeStart is null)"
-                ModulePath="/assets/scenario-live-feed.js" Web="true"
-                Save="edit => SaveFrameRangeAsync(target, edit)">
-                <DraftContent>
-                    @if (_rangeDraft is not null) { @RangeEditor }
-                    else if (_state is { RangeStart: not null } state)
-                    {
-                        <div class="scenario-range-toolbar scenario-range-frame-edit" @ref="_rangeStatus" tabindex="-1" aria-label="区間を記録中">
-                            <div class="scenario-range-frame-actions">
-                                <button type="button" class="scenario-action scenario-action--primary" disabled="@(ControlsDisabled || !state.CanEndRange)" @onclick="() => EndRangeAsync(target)">末尾を固定</button>
-                                <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => CancelRangeAsync(target)">取消</button>
-                            </div>
-                        </div>
-                    }
-                    else if (_first is { } first)
-                    {
-                        <div class="scenario-range-toolbar play-actions" aria-label="区間の始点">
-                            <span class="scenario-range-edge-text" title="@first.Text"><CaptureIcon Name="Start" />@first.Text</span>
-                            <button type="button" class="scenario-action" @onclick="ClearRangePick">取消</button>
-                        </div>
-                    }
-                </DraftContent>
-                <RowContent Context="row">
-                    @{ var item = row.Source; }
-                    <article class="play-item">
-                            <button type="button" class="play-row-content play-row-select scenario-focus" aria-current="@(_selectedItemId == item.Id ? "true" : null)"
-                                    @ref="_rowButtons[item.Id].Open" disabled="@(_busy || _textError)" @onclick="() => OpenDetailAsync(target, row.Text)">
-                                <span class="play-row-main">
-                                    <CaptureRowSpeaker Item="item" />
-                                    <span>@row.Text.Text</span>
-                                </span>
-                                @if (row.FirstSlice) { <CaptureImageCount Count="@ImageCount(item)" Failed="@_imageCountsFailed" /> }
-                            </button>
-                        @if (!row.EditingRange && _rangeDraft is null && _state?.RangeStart is null && !row.InRange && _first is null)
-                        {
-                            <button type="button" class="scenario-action play-icon-button play-range-edge" title="ここから" aria-label="ここから"
-                                    disabled="@(ControlsDisabled || _textError)" @onclick="() => EditWorkspace(target, () => _first = row.Text)"><CaptureIcon Name="Start" /></button>
-                            @if (_state?.CanStartRange == true && _ranges is not null && _ranges.All(range => range.End.CompareTo(row.Text.StartPosition) <= 0))
-                            {
-                                <button type="button" class="scenario-action play-icon-button" title="ここから記録区間を開始" aria-label="ここから記録区間を開始"
-                                        disabled="@(ControlsDisabled || _textError)" @onclick="() => StartRangeFromRowAsync(target, row.Text)"><CaptureIcon Name="Live" /></button>
-                            }
-                        }
-                        else if (_pickingRange && _state?.RangeStart is null && !row.InRange && _first!.StartPosition.CompareTo(row.Text.EndPosition) < 0)
-                        {
-                            <button type="button" class="scenario-action play-icon-button play-range-edge" title="ここまで" aria-label="ここまで"
-                                    disabled="@(ControlsDisabled || _textError)" @onclick="() => PrepareTextRangeAsync(target, row.Text)"><CaptureIcon Name="End" /></button>
-                        }
-                    </article>
-                </RowContent>
-            </CaptureRangeFeed>
-        </div>
-        @if (_galleryItem is not null) { @Gallery(target) }
-        </div>
-    </section>;
-
-    private RenderFragment TextEditor(DisplayTarget target) => @<div class="play-stack capture-occurrence-correction" role="group" aria-label="話者・分類の編集">
-        @{ var item = _editItem; }
-        <label>分類
-            <select class="scenario-focus" @ref="_editClassification" @bind:get="_editLabel" @bind:set="value => EditWorkspace(target, () => { if (ReferenceEquals(item, _editItem)) _editLabel = value; })" disabled="@_busy">
-                <option value="0">未判定</option>
-                @foreach (var label in LabelChoices) { <option value="@label.Id">@ClassificationName(label.Kind, label.Name)</option> }
-            </select>
-        </label>
-        <CaptureNameField @key="item" @ref="_editSpeakerField" Label="話者" Value="@_editSpeaker" Names="_speakers" Web="true" Disabled="@(_busy || EditingNarration)"
-            ValueChanged="value => EditWorkspace(target, () => { if (ReferenceEquals(item, _editItem) && !EditingNarration) _editSpeaker = value; })" />
-        <div class="play-actions">
-            <button type="button" class="scenario-action" disabled="@_busy" @onclick="() => EditWorkspace(target, CloseTextEditor)">取消</button>
-            <button type="button" class="scenario-action scenario-action--primary play-labeled-button" aria-label="訂正を保存" disabled="@(_busy || !TextLabelChanged(item) && !TextSpeakerChanged(item))" @onclick="() => SaveTextAsync(target, item)"><CaptureIcon Name="Save" />保存</button>
-        </div>
-    </div>;
-
-    private RenderFragment Gallery(DisplayTarget target) => @<div class="play-detail scenario-focus" @ref="_galleryHeading" tabindex="-1"
-            @onkeydown="e => HandleGalleryKeyAsync(target, e)">
-        @if (_galleryItem is { } item)
-        {
-            var key = new CaptureOccurrenceKey(target.Recording.HistoryRoot, item.StartPosition);
-            var shownImage = _galleryImage;
-            <CaptureOccurrenceDetail @key="key" RecordId="key.RecordId" Item="item"
-                ImageCount="@_galleryImages?.Count" ImageIndex="_galleryIndex" ImageSource="@shownImage?.Source"
-                ImagesLoading="_galleryLoading" Editing="@(_editItem is not null)"
-                ImageError="@(_galleryError ? "選んだ本文の画像を読み込めませんでした。" : null)" Disabled="ControlsDisabled"
-                Close="selected => IsDetailCurrent(target, selected) ? CloseGalleryAsync(target) : Task.CompletedTask"
-                Edit="request => IsDetailCurrent(target, request.Occurrence) ? EditTextAsync(target, item, request.Speaker) : Task.CompletedTask"
-                Copy="selected => CopyDetailAsync(target, selected)" CopySucceeded="_detailCopySucceeded"
-                RetryImages="selected => ReadForDisplayedTargetAsync(target, () => IsDetailCurrent(target, selected) ? LoadGalleryImageAsync() : Task.CompletedTask)"
-                MoveImage="request => PageGalleryAsync(target, request)"
-                ImageDecodeFailed="request => { if (shownImage is not null && IsDetailCurrent(target, request.Occurrence) && request.Source == shownImage.Source) GalleryDecodeFailed(shownImage); }">
-                <Correction>@TextEditor(target)</Correction>
-                <Status>
-                @if (_compactLayout && _actionError is { } detailError)
-                {
-                    <CaptureFailureDetails Label="@detailError.Label" Detail="@detailError.Detail" Web="true" />
-                }
-                </Status>
-                <ChildContent>
-                <div class="play-actions">
-                    <button type="button" class="scenario-action" disabled="@ControlsDisabled" @onclick="() => CutPathAsync(target, item)">ここから別経路</button>
-                </div>
-                </ChildContent>
-            </CaptureOccurrenceDetail>
-        }
-    </div>;
-
-    private RenderFragment SavedScenes => @<section class="play-stack">
-        @if (_savedScenesOpen)
-        {
-            @if (_scenesError)
-            {
-                <div><CaptureFailureDetails Label="場面の取得失敗" Detail="保存済みの手動場面を開き直してください。" Web="true" /></div>
+                latest = (await Operations.GetItemsAsync(current.GameId, current.Target, limit: 1)).Items.LastOrDefault();
+                if (!CanPublish()) return;
             }
-            else if (_sceneFlow is { } savedScenes)
-            {
-                <SavedSceneList Snapshot="savedScenes" RangeName="SavedSceneRangeName" />
-            }
-            else if (_scenesLoading)
-            {
-                <ScenarioLoading Label="場面を読み込み中…" />
-            }
+            if (!same) _error = _result = null;
+            _state = state;
+            _latest = latest;
+            _loaded = true;
+            _readError = false;
         }
-    </section>;
-
-    private RenderFragment PathsPane => @<section class="play-panel play-stack" aria-label="フロー">
-        @{ var target = ForDisplay(_state!); }
-        <div class="play-toolbar">
-            <button type="button" class="scenario-action play-icon-button" title="経路を更新" aria-label="経路を更新" disabled="@_busy" @onclick="() => ReadForDisplayedTargetAsync(target, LoadPathsAsync)"><CaptureIcon Name="Refresh" /></button>
-            <button type="button" class="scenario-action" aria-expanded="@Bool(_savedScenesOpen)" disabled="@_busy" @onclick="() => ReadForDisplayedTargetAsync(target, ToggleSavedScenesAsync)">保存済みの手動場面</button>
-        </div>
-        @if (_pathsError) { <div><CaptureFailureDetails Label="経路の取得失敗" Detail="経路を読み込めませんでした。経路を更新してください。" Web="true" /></div> }
-        else if (_pathsLoading) { <ScenarioLoading Label="経路を読み込み中…" /> }
-        @if (_savedScenesOpen) { @SavedScenes }
-        @if (_graph is { } graph)
+        catch (Exception ex)
         {
-            var hidden = _pathsLoading || _pathsNeedReload || _pathsError;
-            <div hidden="@hidden" inert="@(_busy || hidden)">
-                <ScenarioFlowView @key="target.Workspace" Graph="graph" MatchingComplete="_matchingComplete" ReadText="_readFlowText" ModulePath="/assets/scenario-flow.js"
-                    LoadRangePage="(node, offset) => UseAsync(target, game => Operations.GetFlowRangePageAsync(game, target.Recording, node, offset))"
-                    ReadRangeImage="(key, imageId) => UseAsync(target, game => Operations.ReadScreenshotAsync(game, target.Recording, key, imageId))"
-                    CommitDiagram="diagram => SaveFlowAsync(target, diagram)"
-                    PreviewMerge="(diagram, selection) => UseAsync(target, game => Operations.PreviewFlowMergeAsync(game, target.Recording, diagram, selection))" />
-            </div>
+            if (!CanPublish()) return;
+            Logger.LogWarning("Recording remote could not read the PC state ({ExceptionType}).", ex.GetType().Name);
+            _readError = true;
         }
-    </section>;
+        if (before != (_state, _latest, _loaded, _readError, _error, _result)) StateHasChanged();
+    }
+
+    private async Task ActAsync(PlayRecordingState displayed, long connection, bool mark)
+    {
+        if (_busy || _readError || !Current(connection) || _state?.Target != displayed.Target) return;
+        _busy = true;
+        ++_publication;
+        _error = _result = null;
+        string? result = null;
+        string? error = null;
+        try
+        {
+            if (mark)
+            {
+                var saved = await Operations.MarkAsync(displayed.GameId, displayed.Target, () => Current(connection));
+                result = saved.ImageId is null ? "★を保存・画像なし" : "★と画像を保存";
+            }
+            else if (displayed.Paused) await Operations.ResumeAsync(displayed.GameId, displayed.Target, () => Current(connection));
+            else await Operations.PauseAsync(displayed.GameId, displayed.Target, () => Current(connection));
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Recording remote operation did not complete ({ExceptionType}).", ex.GetType().Name);
+            error = mark ? "★の保存を確認できません" : "記録の切り替えに失敗";
+        }
+        finally { _busy = false; }
+        await RefreshAsync();
+        if (Current(connection) && SameRecording(displayed, _state))
+        {
+            _result = result;
+            _error = error;
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        return ValueTask.CompletedTask;
+    }
 }

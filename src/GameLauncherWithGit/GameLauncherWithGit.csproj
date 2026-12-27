@@ -67,9 +67,6 @@
         <FrameworkReference Include="Microsoft.AspNetCore.App" />
         <ProjectReference Include="..\GameLauncherWithGit.PlayRecordingWeb\GameLauncherWithGit.PlayRecordingWeb.csproj" />
         <EmbeddedResource Include="wwwroot\css\scenario-shared.css" LogicalName="PlayRecordingWeb.scenario-shared.css" />
-        <EmbeddedResource Include="wwwroot\scenario-live-feed.js" LogicalName="PlayRecordingWeb.scenario-live-feed.js" />
-        <EmbeddedResource Include="wwwroot\capture-name.js" LogicalName="PlayRecordingWeb.capture-name.js" />
-        <EmbeddedResource Include="wwwroot\scenario-flow.js" LogicalName="PlayRecordingWeb.scenario-flow.js" />
         <None Include="Resources\TrayIcon\*.ico" CopyToOutputDirectory="PreserveNewest" Link="TrayIcon\%(Filename)%(Extension)" />
         <None Include="..\..\artifacts\luna-native\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="Luna\%(Filename)%(Extension)" />
         <None Include="..\..\LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="LICENSE.txt" />
@@ -87,14 +84,6 @@
             DependsOnTargets="_ProcessScopedCssFiles"
             Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows' and '$(DesignTimeBuild)' != 'true'">
         <ItemGroup>
-            <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\CaptureTagsEditor.razor.rz.scp.css"
-                              LogicalName="PlayRecordingWeb.capture-tags.css" />
-            <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\CaptureNameField.razor.rz.scp.css"
-                              LogicalName="PlayRecordingWeb.capture-name.css" />
-            <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\ScenarioFlowView.razor.rz.scp.css"
-                              LogicalName="PlayRecordingWeb.scenario-flow.css" />
-            <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\ScenarioFlowRangeView.razor.rz.scp.css"
-                              LogicalName="PlayRecordingWeb.scenario-flow-range.css" />
             <EmbeddedResource Include="$(IntermediateOutputPath)scopedcss\Components\PlayRecording\PlayRecordingPanel.razor.rz.scp.css"
                               LogicalName="PlayRecordingWeb.play-recording-panel.css"
                               Condition="Exists('Components\PlayRecording\PlayRecordingPanel.razor.css')" />

@@ -9,7 +9,8 @@ public sealed record ScreenshotFailure(DateTimeOffset OccurredAt, string Message
 /// <summary>The result of a committed image, tied to its frozen recording event.</summary>
 public sealed record ScreenshotSuccess(ScreenshotTarget Target, string ImageId, DateTimeOffset OccurredAt);
 public sealed record PlayRecordingScreenshot(string ImageId, int Width, int Height, DateTimeOffset CapturedAt);
-public sealed record PlayRecordingScreenshotResult(CaptureEventKey Event, string ImageId);
+public sealed record PlayRecordingScreenshotResult(CaptureEventKey Event, string? ImageId);
+internal sealed record FrozenBookmark(ScreenshotTarget Target, int ProcessId, long PlayEpoch, DateTimeOffset MarkedAt);
 public sealed record ScreenshotStatus(string Status, bool Busy, bool Registered, ScreenshotHotkey Hotkey,
     CaptureWindow? Window, bool ManualWindow, long SavedCount, ScreenshotFailure? LastFailure = null)
 {
@@ -51,14 +52,15 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
         capture.StateChanged += OnCaptureStateChanged;
     }
 
-    public IReadOnlyList<CaptureWindow> GetWindows() => _platform.ListWindows();
+    public IReadOnlyList<CaptureWindow> GetWindows() =>
+        _capture.Snapshot.Process is { } process ? _platform.ListWindows(process.Id) : [];
 
     public void SelectWindow(CaptureWindow? window)
     {
         var capture = _capture.Snapshot;
         if (!capture.Recording) throw new InvalidOperationException("正式記録を開始してから撮影対象を選択してください。");
-        if (window is not null && !_platform.ListWindows().Any(x => x.Handle == window.Handle && x.ProcessId == window.ProcessId))
-            throw new InvalidOperationException("撮影対象のウィンドウが見つかりません。再読込してください。");
+        if (window is not null && !GetWindows().Any(x => x.Handle == window.Handle && x.ProcessId == window.ProcessId))
+            throw new InvalidOperationException("記録中のゲームのウィンドウを選んでください。");
         lock (_gate)
         {
             _windowSession = capture.SessionId;
@@ -175,84 +177,91 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
 
     public Task CaptureAsync() => CaptureAsync(null, null);
 
-    private Task CaptureAsync(long? expectedProfile, long? expectedSession)
+    private async Task CaptureAsync(long? expectedProfile, long? expectedSession)
     {
-        lock (_gate)
+        try { await MarkAsync(FreezeBookmark(expectedProfile, expectedSession)); }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex)
         {
-            if (_disposed) return Task.CompletedTask;
-            if (_activeCapture is { IsCompleted: false })
-                return ReportFailureAsync("撮影を保存中のため、今回の撮影は受け付けませんでした。完了後にもう一度押してください。");
-            _activeCapture = CaptureCoreAsync(expectedProfile, expectedSession, _shutdown.Token);
-            return _activeCapture;
+            _logger.LogWarning(ex, "Bookmark could not be saved");
+            await ReportFailureAsync(ex is InvalidOperationException ? ex.Message : "★を保存できませんでした。");
         }
     }
 
-    internal Task<PlayRecordingScreenshotResult> CaptureGameAsync(long expectedProfile, long expectedSession)
+    internal FrozenBookmark FreezeBookmark(long? expectedRecord, long? expectedSession)
+    {
+        var (target, processId, playEpoch) = _capture.FreezeScreenshotPlayTarget();
+        if (expectedRecord is not null && (target.CaptureGameId != expectedRecord || target.Event.SessionId != expectedSession))
+            throw new InvalidOperationException("記録対象が変わりました。");
+        return new(target, processId, playEpoch, _clock.GetUtcNow());
+    }
+
+    internal Task<PlayRecordingScreenshotResult> MarkAsync(FrozenBookmark frozen)
     {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_activeCapture is { IsCompleted: false }) throw new InvalidOperationException("撮影を保存中です。完了後に再試行してください。");
-            var capture = CaptureGameCoreAsync(expectedProfile, expectedSession, _shutdown.Token);
-            _activeCapture = WaitForGameCaptureCompletionAsync(capture);
-            return capture;
+            var previous = _activeCapture is { IsCompleted: false } ? _activeCapture : null;
+            var mark = MarkCoreAsync(frozen, previous is null, _shutdown.Token);
+            _activeCapture = previous is null ? ObserveCompletionAsync(mark) : Task.WhenAll(previous, ObserveCompletionAsync(mark));
+            return mark;
         }
     }
 
-    private static async Task WaitForGameCaptureCompletionAsync(Task<PlayRecordingScreenshotResult> capture)
+    private static async Task ObserveCompletionAsync(Task mark)
     {
-        try { await capture; }
-        catch (InvalidOperationException)
-        {
-            // The capture caller receives the failure. Shutdown only needs to wait for its completion.
-        }
+        try { await mark; }
+        catch { /* The caller receives the failure; shutdown waits only for completion. */ }
     }
 
-    private async Task<PlayRecordingScreenshotResult> CaptureGameCoreAsync(long expectedProfile, long expectedSession, CancellationToken cancellationToken)
+    private async Task<PlayRecordingScreenshotResult> MarkCoreAsync(FrozenBookmark frozen, bool captureImage, CancellationToken cancellationToken)
     {
-        string? failure = null;
-        try { return await SaveCaptureAsync(expectedProfile, expectedSession, gameOnly: true, cancellationToken); }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Game screenshot capture/save failed. profile={Profile} session={Session}", expectedProfile, expectedSession);
-            failure = "ゲームの画像を保存できませんでした。ゲーム画面を前面にして再試行してください。";
-            throw new InvalidOperationException(failure);
-        }
-        finally { Update(s => s with { Busy = false, Status = failure ?? s.Status }); }
-    }
-
-    private async Task CaptureCoreAsync(long? expectedProfile, long? expectedSession, CancellationToken cancellationToken)
-    {
+        var (target, processId, playEpoch, markedAt) = frozen;
+        // Begin the frame before waiting for the writer, so it follows the gesture rather than disk latency.
+        var frameTask = captureImage ? CaptureFrameAsync(target, processId, playEpoch, cancellationToken) : null;
         try
         {
-            await SaveCaptureAsync(expectedProfile, expectedSession, gameOnly: false, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            await ReportFailureAsync("終了待機中の撮影を中止しました。この撮影は保存されていません。");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Screenshot capture/save failed");
-            await ReportFailureAsync($"撮影を保存できませんでした。{ex.Message} ゲームの前面表示と撮影設定を確認して、もう一度撮影してください。");
+            await _capture.FlushPendingAsync();
+            await _store.SaveCaptureBookmarkAsync(target, markedAt);
+            try
+            {
+                if (frameTask is null) throw new InvalidOperationException("撮影を保存中です。");
+                var frame = await frameTask;
+                var saved = await _store.SaveScreenshotAsync(target,
+                    new(frame.Width, frame.Height, frame.PixelHash, frame.PngBytes), markedAt, cancellationToken);
+                var success = new ScreenshotSuccess(target, saved.ImageId, _clock.GetUtcNow());
+                Update(s => s with { SavedCount = s.SavedCount + 1, AttachmentRevision = s.AttachmentRevision + 1,
+                    Status = "★と画像を保存しました", LastSuccess = success });
+                return new(target.Event, saved.ImageId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Bookmark was saved without a new image. record={Record} session={Session}",
+                    target.CaptureGameId, target.Event.SessionId);
+                await ReportFailureAsync(cancellationToken.IsCancellationRequested
+                    ? "★を残しました。終了待機中の撮影を中止しました。"
+                    : $"★を残しました。画像は保存できませんでした。{ex.Message}");
+                return new(target.Event, null);
+            }
         }
         finally
         {
-            Update(s => s with { Busy = false });
+            if (frameTask is not null)
+            {
+                await ObserveCompletionAsync(frameTask);
+                Update(s => s with { Busy = false });
+            }
         }
     }
 
-    private async Task<PlayRecordingScreenshotResult> SaveCaptureAsync(long? expectedProfile, long? expectedSession, bool gameOnly, CancellationToken cancellationToken)
+    private async Task<ScenarioScreenshotFrame> CaptureFrameAsync(ScreenshotTarget target, int processId, long playEpoch,
+        CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        // Freeze the body identity before any asynchronous capture/encoding work.
-        var (target, processId, playEpoch) = _capture.FreezeScreenshotPlayTarget();
-        if (expectedProfile is not null && (target.CaptureGameId != expectedProfile || target.Event.SessionId != expectedSession))
-            throw new InvalidOperationException("撮影対象の取得回が変わりました。");
-        var capturedAt = DateTimeOffset.UtcNow;
+        if (_capture.FreezeScreenshotPlayTarget().Target != target)
+            throw new InvalidOperationException("撮影前に本文位置が変わりました。");
         CaptureWindow? window;
         lock (_gate) window = _windowSession == target.Event.SessionId && _snapshot.ManualWindow ? _snapshot.Window : null;
-        if (gameOnly && window?.ProcessId != processId) window = null;
+        if (window?.ProcessId != processId) window = null;
         if (window is null)
         {
             var windows = _platform.ListWindows(processId).Where(x => x.ProcessId == processId).ToArray();
@@ -262,19 +271,12 @@ public sealed class ScenarioScreenshotService : IAsyncDisposable
                     : "本文の取得先に複数のウィンドウがあります。撮影設定で選択してください。");
             window = windows[0];
         }
-        Update(s => s with { Busy = true, Window = gameOnly ? s.Window : window, Status = "撮影を保存中" });
-        var frame = gameOnly ? await _platform.CaptureGameWindowAsync(window, cancellationToken)
-            : await _platform.CaptureAsync(window, cancellationToken);
+        Update(s => s with { Busy = true, Status = "撮影を保存中" });
+        var frame = await _platform.CaptureGameWindowAsync(window, cancellationToken);
         _capture.RequireScreenshotPlayTarget(playEpoch, target.CaptureGameId);
-        if (gameOnly) _capture.RequireScreenshotProcessAlive(target, processId);
-        await _capture.FlushPendingAsync().WaitAsync(cancellationToken);
+        _capture.RequireScreenshotProcessAlive(target, processId);
         cancellationToken.ThrowIfCancellationRequested();
-        var saved = await _store.SaveScreenshotAsync(target, new(frame.Width, frame.Height, frame.PixelHash, frame.PngBytes), capturedAt, cancellationToken);
-        // Publish only after commit, using the frozen event rather than the current live position.
-        var success = new ScreenshotSuccess(target, saved.ImageId, _clock.GetUtcNow());
-        Update(s => s with { SavedCount = s.SavedCount + 1, AttachmentRevision = s.AttachmentRevision + 1,
-            Status = "スクリーンショットを保存しました", LastSuccess = success });
-        return new(target.Event, saved.ImageId);
+        return frame;
     }
 
     internal Task<IReadOnlyList<ScenarioScreenshotEventMetadata>> GetFlowRangeAttachmentsAsync(long profileId,

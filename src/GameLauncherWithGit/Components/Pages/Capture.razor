@@ -125,6 +125,12 @@
                     var recording = RecordingDisplay;
                     <div class="capture-recording" role="group" aria-label="記録操作">
                         <span class="capture-recording-state" data-recording="@(recording == ScenarioRecordingDisplay.Recording ? "true" : null)" role="status">@ScenarioRecordingBar.StatusLabel(recording)</span>
+                        @if (ViewingLiveRecord && displayedPlay?.CanFinish == true)
+                        {
+                            <button type="button" class="scenario-action scenario-action--primary"
+                                disabled="@(_busy || displayedPlay.CanTakeScreenshot != true)"
+                                @onclick="() => AtScopeAsync(displayedScope, () => MarkPositionAsync(displayedLive))">★ 残す</button>
+                        }
                         @if (ViewingLiveRecord && (liveSnapshot.Recording || liveSnapshot.Paused))
                         {
                             var pauseLabel = displayedPaused ? "記録を再開" : "記録を一時停止";
@@ -1372,6 +1378,16 @@
         await RecordingOperations.PauseDesktopAsync(expected, pause);
         await ReadRecordingStateAsync();
     }, success: pause ? "記録を一時停止しました。" : "記録を再開しました。", failureLabel: pause ? "一時停止失敗" : "記録再開失敗");
+    private Task MarkPositionAsync(PlayRecordingTarget expected)
+    {
+        if (_busy || _loading || _stop.IsCancellationRequested) return Task.CompletedTask;
+        var marking = RecordingOperations.MarkDesktopAsync(expected);
+        return RunAsync(async () =>
+        {
+            var mark = await marking;
+            _message = mark.ImageId is null ? "★を保存・画像なし" : "★と画像を保存";
+        }, failureLabel: "★の保存失敗", refreshScope: false);
+    }
     private Task StartRecordingAsync(PlayRecordingState displayed) => RunAsync(async () =>
     {
         await RecordingOperations.StartAsync(displayed.GameId!, displayed.Target);

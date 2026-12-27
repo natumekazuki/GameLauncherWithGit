@@ -58,6 +58,7 @@ public sealed record CaptureRangeSelection(long CaptureGameId, CapturePosition S
     internal bool FromFlowSource { get; init; }
 }
 public sealed record CaptureEventKey(long SessionId, long Sequence);
+public sealed record CaptureBookmark(CaptureEventKey Event, DateTimeOffset MarkedAt);
 public sealed record CaptureDeletionTarget(CaptureEventKey Key, string RawText, int ItemCount);
 /// <summary>Identifies one displayed row. A range view may clip its UTF-16 start and end within the saved item.</summary>
 public sealed record CaptureOccurrenceDeletionRequest(long ItemId, CapturePosition Start, CapturePosition End);
