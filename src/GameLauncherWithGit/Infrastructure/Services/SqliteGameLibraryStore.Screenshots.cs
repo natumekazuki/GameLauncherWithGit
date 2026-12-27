@@ -324,36 +324,6 @@ public sealed partial class SqliteGameLibraryStore
         finally { _screenshotFilesLock.Release(); }
     }
 
-    public async Task<byte[]> ReadScenarioImageAsync(ScenarioMaterialAccessLevel level, ScenarioMaterialImageRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        if (level != ScenarioMaterialAccessLevel.Full)
-            throw new UnauthorizedAccessException("画像本体の読取権限がありません。");
-        ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.SelectionVersion);
-        await PrepareScenarioMaterialAsync(request.CaptureGameId, cancellationToken);
-        // Keep the version and attachment checks under the same lock as the file read; cleanup can remove the file.
-        await _screenshotFilesLock.WaitAsync(cancellationToken);
-        try
-        {
-            await EnsureInitializedAsync(cancellationToken);
-            await using var connection = await OpenConnectionAsync(cancellationToken);
-            await using var transaction = connection.BeginTransaction(deferred: true);
-            var ranges = await ReadCaptureRangesAsync(connection, transaction, request.CaptureGameId);
-            var items = await ReadCaptureExportItemsAsync(connection, transaction, request.CaptureGameId, request.Selection, ranges);
-            var material = await ReadScenarioMaterialAsync(connection, transaction, request.CaptureGameId,
-                request.Selection, ranges, items, cancellationToken);
-            var eventKey = ScenarioMaterialImageAccess.Validate(material, level, request);
-            var image = (await ReadEventScreenshotsAsync(connection, transaction, eventKey))
-                .SingleOrDefault(x => string.Equals(x.ImageId, request.ImageId, StringComparison.Ordinal))
-                ?? throw new UnauthorizedAccessException("選択した出現の添付画像ではありません。");
-            var bytes = await File.ReadAllBytesAsync(image.FilePath, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return bytes;
-        }
-        finally { _screenshotFilesLock.Release(); }
-    }
-
     private async Task ExportScenarioArchiveCoreAsync(long captureGameId, ScenarioArchiveSelection selection, string outputPath,
         ScenarioMaterialAccessLevel accessLevel, CancellationToken cancellationToken)
     {

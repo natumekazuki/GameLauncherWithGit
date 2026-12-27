@@ -35,11 +35,11 @@ pwsh -File scripts/run-local-unpackaged.ps1
 
 ## テスト
 
-以下は実ユーザー DB を使わず実行できます。MCP の設定スクリプトのテストには PowerShell 7 が必要です。
+以下は実ユーザー DB を使わず実行できます。
 
 ```powershell
 dotnet test tests/GameLauncherWithGit.Capture.Tests
-dotnet test tests/GameLauncherWithGit.Mcp.Tests
+dotnet test tests/GameLauncherWithGit.PlayRecordingWeb.Tests
 ```
 
 ## 課題と対応予定

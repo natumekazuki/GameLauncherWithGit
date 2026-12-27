@@ -73,7 +73,7 @@ public sealed class ScenarioProjectionTests : IDisposable
     // observation_boundary = "consumer"
     // scope = "shared two-level material JSON projection"
     // lifecycle = "permanent"
-    // impact = "構造権限へ内容を漏らさずMCPとexportが同じ対象を参照できる"
+    // impact = "構造版へ原文を漏らさず両方の出力で同じ対象を参照できる"
     // distinction = "型/buildだけでは多態serializationの実propertyと識別子を検証できない"
     // @end-test-value
     [Fact]
@@ -196,43 +196,6 @@ public sealed class ScenarioProjectionTests : IDisposable
     }
 
     // @test-value v2
-    // kind = "invariant"
-    // claim = "画像読取の共通検証は全文権限・同版/選択結果・正しい出現と画像関連を必要としgraph内の分割出現も同じ原文へ解決する"
-    // fault = "構造権限や別出現/別画像/旧版/別scopeからの画像迂回を許すか有効なgraph部分出現を拒否する"
-    // observable = "実snapshotに対する検証結果/例外と解決した原文key"
-    // observation_boundary = "public-boundary"
-    // scope = "common image authorization before gated byte reading"
-    // lifecycle = "permanent"
-    // risk_tags = ["authorization", "privacy"]
-    // @end-test-value
-    [Fact]
-    public async Task ImageValidationRequiresFullCurrentSelectionAndExactAssociation()
-    {
-        var fixture = await FixtureAsync();
-        await _store.SetScenarioFlowCutAsync(fixture.Game, new(fixture.Second, 4, 3));
-        var selection = new ScenarioArchiveSelection(IncludeTags: ["second"]);
-        var snapshot = await _store.GetScenarioMaterialAsync(fixture.Game, selection);
-        var full = Assert.IsType<ScenarioFullProjection>(await _store.GetScenarioProjectionAsync(fixture.Game, selection, ScenarioMaterialAccessLevel.Full));
-        var occurrence = full.Occurrences.Single(x => x.Source.ReceiveSequence == 4);
-        var request = new ScenarioMaterialImageRequest(fixture.Game, selection, full.Version, full.SelectionVersion, occurrence.Id, fixture.SelectedImage);
-        Assert.Equal(new CaptureEventKey(fixture.Second, 4), ScenarioMaterialImageAccess.Validate(snapshot, ScenarioMaterialAccessLevel.Full, request));
-        Assert.Throws<UnauthorizedAccessException>(() => ScenarioMaterialImageAccess.Validate(snapshot, ScenarioMaterialAccessLevel.Structure, request));
-        Assert.Throws<UnauthorizedAccessException>(() => ScenarioMaterialImageAccess.Validate(snapshot, (ScenarioMaterialAccessLevel)9, request));
-        Assert.Throws<UnauthorizedAccessException>(() => ScenarioMaterialImageAccess.Validate(snapshot, ScenarioMaterialAccessLevel.Full,
-            request with { OccurrenceId = full.Occurrences[0].Id }));
-        Assert.Throws<UnauthorizedAccessException>(() => ScenarioMaterialImageAccess.Validate(snapshot, ScenarioMaterialAccessLevel.Full,
-            request with { ImageId = fixture.OutsideImage }));
-        Assert.Throws<InvalidOperationException>(() => ScenarioMaterialImageAccess.Validate(snapshot, ScenarioMaterialAccessLevel.Full,
-            request with { SelectionVersion = new([], [], [], []) }));
-        var graphPart = full.Graph.Occurrences.Single(x => x.Source.ReceiveSequence == 4 && x.Source.StartUtf16 == 3);
-        Assert.Equal(new CaptureEventKey(fixture.Second, 4), ScenarioMaterialImageAccess.Validate(snapshot, ScenarioMaterialAccessLevel.Full,
-            request with { OccurrenceId = graphPart.Id }));
-        await _store.SetCaptureSpeakerAsync(fixture.Second, (await _store.GetCaptureItemsAsync(fixture.Second, 0))[0].Id, "訂正後の話者");
-        var changed = await _store.GetScenarioMaterialAsync(fixture.Game, selection);
-        Assert.Throws<InvalidOperationException>(() => ScenarioMaterialImageAccess.Validate(changed, ScenarioMaterialAccessLevel.Full, request));
-    }
-
-    // @test-value v2
     // kind = "contract"
     // claim = "全域では本文のない独立場面と未使用タグを保持し、有効な絞込みでは交差しない場面を除き、空の選択結果も場面/タグscopeで区別する"
     // fault = "本文0件で全場面を消す、空白条件を絞込みとする、または場面/タグIDをscope比較から落とす"
@@ -332,15 +295,15 @@ public sealed class ScenarioProjectionTests : IDisposable
 
     // @test-value v2
     // kind = "invariant"
-    // claim = "場面metadata変更はIDと照合完了を維持し旧版画像を失効、選択scopeの場面/タグ列改竄を拒否し、区間削除後も同場面を空で保持する"
-    // fault = "名称/配置をIDにする、metadata変更が照合を再構築する、画像gateが旧版や場面/タグscope差を無視する、または削除区間を別本文へ付替える"
-    // observable = "再投影した版/MatchingComplete/安定IDと画像検証例外、区間削除後の全域/絞込み場面"
+    // claim = "場面の変更は資料版を更新し、IDと照合完了を維持する。区間削除後も同じ場面を空で保持する"
+    // fault = "名称や配置をIDにする、資料版を更新しない、編集で照合を再構築する、または削除区間を別本文へ付け替える"
+    // observable = "再投影した版/MatchingComplete/安定ID、区間削除後の全域/絞込み場面"
     // observation_boundary = "public-boundary"
-    // scope = "scene edits, material revision and image scope validation"
+    // scope = "scene edits and material revision"
     // lifecycle = "permanent"
     // @end-test-value
     [Fact]
-    public async Task SceneMetadataInvalidatesImageVersionWithoutRebuildingMatchingOrReplacingSources()
+    public async Task SceneMetadataRevisesMaterialWithoutRebuildingMatchingOrReplacingSources()
     {
         var game = await GameAsync(); var session = await VisitAsync(game, Lines.Take(3).ToArray());
         await _store.EndCaptureSessionAsync(session);
@@ -348,11 +311,10 @@ public sealed class ScenarioProjectionTests : IDisposable
         var tag = await _store.GetOrCreateScenarioGameTagAsync(game, "explicit");
         var edit = new ScenarioSceneEdit("Original", "01", null, 1, 2, [range], [tag]);
         var scene = await _store.CreateScenarioSceneAsync(game, edit);
-        var image = await _store.SaveScreenshotAsync(new(game, new(session, 1)), new(1, 1, new string('e', 64), [5]), DateTimeOffset.UtcNow);
         var selection = new ScenarioArchiveSelection(RangeId: range);
         var initial = Assert.IsType<ScenarioFullProjection>(await _store.GetScenarioProjectionAsync(game, selection, ScenarioMaterialAccessLevel.Full));
         Assert.True(initial.MatchingComplete);
-        var request = new ScenarioMaterialImageRequest(game, selection, initial.Version, initial.SelectionVersion, initial.Occurrences[0].Id, image.ImageId);
+        var revision = initial.Version.Revision;
         foreach (var mutate in new Func<Task>[] {
             () => _store.UpdateScenarioSceneAsync(game, scene, edit with { Title = "Renamed", DisplayNumber = "99", X = -30, Y = 42 }),
             () => _store.RenameScenarioGameTagAsync(game, tag, "renamed tag"),
@@ -360,17 +322,11 @@ public sealed class ScenarioProjectionTests : IDisposable
         {
             await mutate();
             var current = Assert.IsType<ScenarioFullProjection>(await _store.GetScenarioProjectionAsync(game, selection, ScenarioMaterialAccessLevel.Full));
-            Assert.True(current.Version.Revision > request.Version.Revision);
+            Assert.True(current.Version.Revision > revision);
             Assert.Equal(initial.Version.MatchingRevision, current.Version.MatchingRevision); Assert.True(current.MatchingComplete);
             Assert.Equal(initial.SceneFlow.Scenes[0].Id, Assert.Single(current.SceneFlow.Scenes).Id);
-            var snapshot = await _store.GetScenarioMaterialAsync(game, selection);
-            Assert.Throws<InvalidOperationException>(() => ScenarioMaterialImageAccess.Validate(snapshot, ScenarioMaterialAccessLevel.Full, request));
-            request = request with { Version = current.Version, SelectionVersion = current.SelectionVersion };
-            Assert.Equal(new CaptureEventKey(session, 1), ScenarioMaterialImageAccess.Validate(snapshot, ScenarioMaterialAccessLevel.Full, request));
+            revision = current.Version.Revision;
         }
-        var latest = await _store.GetScenarioMaterialAsync(game, selection);
-        foreach (var scope in new[] { request.SelectionVersion with { SceneIds = [] }, request.SelectionVersion with { TagIds = [] } })
-            Assert.Throws<InvalidOperationException>(() => ScenarioMaterialImageAccess.Validate(latest, ScenarioMaterialAccessLevel.Full, request with { SelectionVersion = scope }));
         await _store.DeleteCaptureRangeAsync(game, range);
         var whole = Assert.IsType<ScenarioStructureProjection>(await _store.GetScenarioProjectionAsync(game, new(), ScenarioMaterialAccessLevel.Structure));
         Assert.Equal(initial.SceneFlow.Scenes[0].Id, Assert.Single(whole.SceneFlow.Scenes).Id);

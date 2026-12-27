@@ -15,7 +15,7 @@ GameLauncherWithGit は、Windows でゲームを登録・起動し、Git でセ
 ## 関連ドキュメント
 
 - セーブデータ：[Git 同期の仕組み](docs/design/maui-blazor-architecture.md#5-同期フロー)、[セーブリンク](docs/design/game-save-link-manager.md)
-- シナリオ：[記録・書き出し](docs/design/scenario-extraction.md)、[記録Webの接続](docs/design/scenario-extraction.md#記録webの接続)、[シナリオ MCP](docs/design/scenario-mcp.md)
+- シナリオ：[記録・書き出し](docs/design/scenario-extraction.md)、[記録Webの接続](docs/design/scenario-extraction.md#記録webの接続)
 - 開発：[Windows でのビルド・検証とリリース運用](docs/development.md)
 
 ## ライセンス

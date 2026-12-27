@@ -15,8 +15,6 @@ public partial class App : Microsoft.Maui.Controls.Application
 	private readonly IAppSettingsService _appSettings;
 	private CancellationTokenSource? _windowSizeSaveCancellation;
 #if WINDOWS
-	private readonly GameLauncherWithGit.Infrastructure.Mcp.ScenarioMcpHost _mcp;
-	private readonly Task _mcpStartup;
 	private readonly Task<GameLauncherWithGit.Infrastructure.PlayRecordingWeb.PlayRecordingWebHost?> _playRecordingWebStartup;
 #endif
 
@@ -27,9 +25,7 @@ public partial class App : Microsoft.Maui.Controls.Application
 		InitializeComponent();
 		EnsureSingleInstance();
 #if WINDOWS
-		_mcp = services.GetRequiredService<GameLauncherWithGit.Infrastructure.Mcp.ScenarioMcpHost>();
 		_playRecordingWebStartup = Task.Run(() => StartPlayRecordingWebAsync(services));
-		_mcpStartup = StartMcpAsync(services);
 #endif
 	}
 
@@ -60,9 +56,6 @@ public partial class App : Microsoft.Maui.Controls.Application
 				if (await _playRecordingWebStartup is { } web) await web.DisposeAsync();
 			}
 			catch { Trace.WriteLine("Play recording Web shutdown failed."); }
-			await _mcpStartup;
-			try { await _mcp.DisposeAsync(); }
-			catch { Trace.WriteLine("Scenario MCP shutdown failed."); }
 		};
 #endif
 
@@ -85,19 +78,6 @@ public partial class App : Microsoft.Maui.Controls.Application
 		catch (OperationCanceledException) { /* The desktop exited during listener startup. */ }
 		catch { Trace.WriteLine("Play recording Web unavailable. Check the local recording Web port."); }
 		return host;
-	}
-
-	private async Task StartMcpAsync(IServiceProvider services)
-	{
-		try
-		{
-			var configuration = GameLauncherWithGit.Infrastructure.Mcp.ScenarioMcpConfiguration.Load(
-				Path.Combine(GameLauncherWithGit.Application.Services.AppDataPaths.Directory, "scenario-mcp.json"));
-			if (!configuration.Enabled) return;
-			var store = services.GetRequiredService<GameLauncherWithGit.Infrastructure.Services.SqliteGameLibraryStore>();
-			await _mcp.StartAsync(configuration, store, store, store);
-		}
-		catch { Trace.WriteLine("Scenario MCP unavailable. Check the local MCP configuration and port."); }
 	}
 #endif
 

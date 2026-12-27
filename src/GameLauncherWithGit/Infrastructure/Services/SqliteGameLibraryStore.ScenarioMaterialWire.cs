@@ -4,7 +4,7 @@ using System.Globalization;
 
 namespace GameLauncherWithGit.Infrastructure.Services;
 
-/// <summary>Permission-independent identifiers and explicit content allowlists for MCP and archives.</summary>
+/// <summary>Shared identifiers and explicit content allowlists for both archive types.</summary>
 internal static class ScenarioMaterialWireAdapter
 {
     public static ScenarioFullProjection ToWire(ScenarioMaterialSnapshot snapshot) =>
