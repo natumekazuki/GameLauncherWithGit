@@ -33,7 +33,7 @@
 
         <!-- To develop, package, and publish an app to the Microsoft Store, see: https://aka.ms/MauiTemplateUnpackaged -->
         <WindowsPackageType>None</WindowsPackageType>
-        <!-- Include .NET and the loopback hosts' ASP.NET runtime on Windows. -->
+        <!-- Include .NET and the recording Web host's ASP.NET runtime on Windows. -->
         <SelfContained Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">true</SelfContained>
 
         <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
@@ -66,7 +66,6 @@
     <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
         <FrameworkReference Include="Microsoft.AspNetCore.App" />
         <ProjectReference Include="..\GameLauncherWithGit.PlayRecordingWeb\GameLauncherWithGit.PlayRecordingWeb.csproj" />
-        <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
         <EmbeddedResource Include="wwwroot\css\scenario-shared.css" LogicalName="PlayRecordingWeb.scenario-shared.css" />
         <EmbeddedResource Include="wwwroot\scenario-live-feed.js" LogicalName="PlayRecordingWeb.scenario-live-feed.js" />
         <EmbeddedResource Include="wwwroot\capture-name.js" LogicalName="PlayRecordingWeb.capture-name.js" />
@@ -77,7 +76,6 @@
     </ItemGroup>
 
     <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) != 'windows'">
-        <Compile Remove="Infrastructure\Mcp\**\*.cs" />
         <Compile Remove="Infrastructure\PlayRecordingWeb\**\*.cs;Components\PlayRecording\**\*.cs" />
         <Content Remove="Components\PlayRecording\**\*.razor;Components\PlayRecording\**\*.razor.css" />
         <RazorComponent Remove="Components\PlayRecording\**\*.razor" />

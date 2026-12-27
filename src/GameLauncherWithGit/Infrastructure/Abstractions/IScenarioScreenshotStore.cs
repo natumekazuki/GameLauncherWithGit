@@ -16,8 +16,6 @@ public interface IScenarioScreenshotStore
     /// <summary>確認した受信イベントと画像の関連付けだけを外し、共有PNGは残す。</summary>
     Task<ScreenshotCleanupResult> DeleteEventScreenshotAsync(long captureGameId, CaptureEventKey key, ScenarioScreenshotReference attachment);
     Task<ScreenshotCleanupResult> CleanupUnreferencedScreenshotsAsync();
-    Task<byte[]> ReadScenarioImageAsync(ScenarioMaterialAccessLevel level, ScenarioMaterialImageRequest request,
-        CancellationToken cancellationToken = default);
     Task ExportScenarioArchiveAsync(long captureGameId, ScenarioArchiveSelection selection, string outputPath,
         ScenarioMaterialAccessLevel accessLevel, CancellationToken cancellationToken = default);
 }

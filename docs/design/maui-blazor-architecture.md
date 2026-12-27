@@ -243,7 +243,6 @@ sequenceDiagram
   - `logs/app-events-*.jsonl`: ローテーション済みログ
   - `thumbnails/*.png`: 変換済みサムネイル
   - `scenario-images/`: シナリオ画像
-  - `scenario-mcp.json`: [シナリオ MCP](scenario-mcp.md#利用開始) の待受設定と秘密鍵
 - 資産
   - `Resources/AppIcon/appicon.svg` + `appiconfg.svg`: アプリ本体アイコン（ゲームパッドモチーフ）
   - `Resources/TrayIcon/tray-idle.ico`: 待機状態トレイアイコン

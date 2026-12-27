@@ -75,7 +75,3 @@ public sealed record ScenarioStructureFlowOccurrence(string Id, string BlockId, 
     ScenarioMaterialWireReference Source, bool CutBefore);
 public sealed record ScenarioFullFlowOccurrence(string Id, string BlockId, string ChartId,
     ScenarioMaterialWireReference Source, bool CutBefore, string Text, string? Speaker);
-
-/// <summary>Image reads must revalidate this selection, version and exact occurrence/image association under the image gate.</summary>
-public sealed record ScenarioMaterialImageRequest(long CaptureGameId, ScenarioArchiveSelection Selection,
-    ScenarioMaterialWireVersion Version, ScenarioMaterialSelectionVersion SelectionVersion, string OccurrenceId, string ImageId);
