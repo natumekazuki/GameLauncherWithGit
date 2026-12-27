@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -14,7 +15,7 @@ public sealed partial class SqliteGameLibraryStore
         int OffsetUtf16, int LengthUtf16, string? Kind, int? SpeakerId, int ImageCount, bool Marked, string? RevisitOf);
     private sealed record WorkBody(WorkOccurrence Reference, string Text, string? Speaker,
         IReadOnlyList<ScenarioOccurrenceImage> Images);
-    private sealed record WorkOriginal(string RecordId, string RunId, long Sequence, CaptureRole Role, string Text, string ReceivedAt);
+    private sealed record WorkOriginal(string RecordId, string RunId, long Sequence, int OffsetUtf16, CaptureRole Role, string Text, string ReceivedAt);
     private sealed record WorkSpeaker(int Id, int DialogueCount);
     private sealed record WorkSnapshot(string Title, IReadOnlyList<WorkRecordVersion> RecordVersion,
         IReadOnlyList<WorkBody> Rows, IReadOnlyList<WorkSpeaker> Speakers, IReadOnlyList<WorkOriginal> Originals,
@@ -108,7 +109,7 @@ public sealed partial class SqliteGameLibraryStore
             foreach (var (item, occurrence) in items.Zip(evidence.Occurrences))
             {
                 int? speakerId = null;
-                if (item.Kind == CaptureKind.Dialogue && !string.IsNullOrWhiteSpace(item.Speaker))
+                if (item.Kind != CaptureKind.Narration && !string.IsNullOrWhiteSpace(item.Speaker))
                 {
                     if (!names.TryGetValue(item.Speaker, out var id)) names.Add(item.Speaker, id = names.Count + 1);
                     speakerId = id;
@@ -122,15 +123,31 @@ public sealed partial class SqliteGameLibraryStore
 
             if (!local) continue;
             await using var originalsQuery = CaptureCommand(connection, transaction, """
-                SELECT e.SessionId,e.ReceiveSequence,e.InputRole,e.RawText,e.ReceivedAt FROM CaptureEvents e
+                SELECT e.SessionId,e.ReceiveSequence,e.InputRole,e.RawText,e.ReceivedAt,
+                    EXISTS(SELECT 1 FROM CaptureDeletedSpans d WHERE d.SessionId=e.SessionId AND d.ReceiveSequence=e.ReceiveSequence)
+                FROM CaptureEvents e
                 JOIN CaptureSessions s ON s.Id=e.SessionId WHERE s.CaptureGameId=$record
-                AND NOT EXISTS(SELECT 1 FROM CaptureDeletedSpans d WHERE d.SessionId=e.SessionId AND d.ReceiveSequence=e.ReceiveSequence)
                 ORDER BY e.SessionId,e.ReceiveSequence
                 """, ("$record", record));
             await using var originalReader = await originalsQuery.ExecuteReaderAsync(cancellationToken);
+            var edited = new List<(long Session, WorkOriginal Row)>();
             while (await originalReader.ReadAsync(cancellationToken))
-                originals.Add(new(recordId, FormatScenarioId(originalReader.GetInt64(0)), originalReader.GetInt64(1),
-                    (CaptureRole)originalReader.GetInt32(2), originalReader.GetString(3), originalReader.GetString(4)));
+            {
+                var session = originalReader.GetInt64(0);
+                var row = new WorkOriginal(recordId, FormatScenarioId(session), originalReader.GetInt64(1), 0,
+                    (CaptureRole)originalReader.GetInt32(2), originalReader.GetString(3), originalReader.GetString(4));
+                if (originalReader.GetBoolean(5)) edited.Add((session, row));
+                else originals.Add(row);
+            }
+            await originalReader.DisposeAsync();
+            var visibleEvents = items.Select(item => new CaptureEventKey(item.SessionId, item.Sequence)).ToHashSet();
+            foreach (var (session, row) in edited)
+            {
+                if (!visibleEvents.Contains(new(session, row.Sequence))) continue;
+                var deleted = await ReadDeletedCaptureSpansAsync(connection, transaction, session, row.Sequence);
+                foreach (var (start, length) in RetainedCaptureSlices(0, row.Text.Length, deleted))
+                    originals.Add(row with { OffsetUtf16 = start, Text = row.Text.Substring(start, length) });
+            }
         }
         var speakers = rows.Where(row => row.Reference.SpeakerId is not null).GroupBy(row => row.Reference.SpeakerId!.Value)
             .Select(group => new WorkSpeaker(group.Key, group.Count())).ToArray();
@@ -149,7 +166,8 @@ public sealed partial class SqliteGameLibraryStore
             await readme.WriteAsync((local ? """
                 # LocalOnly_Full
                 原文・話者名・画像を含むローカル資料です。クラウドへ送らないでください。
-                originals.jsonl は取得した原文、local.jsonl は出現IDごとの本文・話者・画像参照です。
+                originals.jsonl は取得した原文です。一部を削除した受信は残った部分だけを取得時のUTF-16位置とともに載せます。
+                local.jsonl は出現IDごとの本文・話者・画像参照です。
                 """ : """
                 # Cloud_Structure
                 本文・話者名・画像を含まない構造資料です。話者は数値IDです。
@@ -160,7 +178,7 @@ public sealed partial class SqliteGameLibraryStore
                 occurrences.jsonl は一行一出現。runId / sequence / offsetUtf16 が取得順と位置を表します。
                 marked は★、imageCount は添付数、revisitOf は照合済みの重複元の出現IDです。
                 matchingComplete が false の場合、未照合の箇所を重複なしとは判断できません。
-                speakers.json は話者IDごとの発言の出現数です。未確定の話者にIDはありません。
+                speakers.json は話者IDごとの発言の出現数です。本文分類が未判定でも話者のある行は含み、未確定の話者にIDはありません。
                 """.AsMemory(), cancellationToken);
         }
         await using (var manifest = archive.CreateEntry("manifest.json").Open())
@@ -177,7 +195,8 @@ public sealed partial class SqliteGameLibraryStore
         if (!local) return;
         await using (var work = archive.CreateEntry("work.json").Open())
             await JsonSerializer.SerializeAsync(work, new { snapshot.Title }, JsonOptions, cancellationToken);
-        await WriteWorkRowsAsync(archive, "originals.jsonl", snapshot.Originals, cancellationToken);
+        await WriteWorkRowsAsync(archive, "originals.jsonl", snapshot.Originals.OrderBy(row => long.Parse(row.RecordId, CultureInfo.InvariantCulture))
+            .ThenBy(row => long.Parse(row.RunId, CultureInfo.InvariantCulture)).ThenBy(row => row.Sequence).ThenBy(row => row.OffsetUtf16), cancellationToken);
         await WriteWorkRowsAsync(archive, "local.jsonl", snapshot.Rows.Select(row => new
         {
             row.Reference.Id, row.Text, row.Speaker,

@@ -68,6 +68,10 @@ public sealed partial class SqliteGameLibraryStore
                 UPDATE ScenarioMaterialState SET Revision=Revision+1,Dirty=1
                 WHERE CaptureGameId=(SELECT CaptureGameId FROM CaptureSessions WHERE Id=OLD.SessionId);
             END;
+            CREATE TRIGGER IF NOT EXISTS ScenarioMaterial_EventInsert AFTER INSERT ON CaptureEvents BEGIN
+                UPDATE ScenarioMaterialState SET Revision=Revision+1
+                WHERE CaptureGameId=(SELECT CaptureGameId FROM CaptureSessions WHERE Id=NEW.SessionId);
+            END;
             CREATE TRIGGER IF NOT EXISTS ScenarioMaterial_EventUpdate AFTER UPDATE ON CaptureEvents
             WHEN OLD.RawText IS NOT NEW.RawText OR OLD.ReceivedAt IS NOT NEW.ReceivedAt
                 OR OLD.InputRole IS NOT NEW.InputRole OR OLD.HasManualBoundaries IS NOT NEW.HasManualBoundaries

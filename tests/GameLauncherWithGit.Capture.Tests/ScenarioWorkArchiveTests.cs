@@ -104,6 +104,52 @@ public sealed class ScenarioWorkArchiveTests : IAsyncDisposable
         Assert.Contains("PRIVATE-body", await TextAsync(localZip, "local.jsonl"));
     }
 
+    [Fact]
+    public async Task KnownSpeakerOnUnclassifiedTextRemainsOpaqueAndNameOnlyReceiveChangesVersion()
+    {
+        var work = await CreateWorkAsync("fixture");
+        var session = await _store.BeginCaptureSessionAsync(work);
+        var rules = new CaptureRules { SplitDialogue = false };
+        await _store.AppendCaptureAsync(session, new(1, DateTimeOffset.UtcNow, Source, "PRIVATE-unclassified", CaptureRole.Body), rules);
+        var item = Assert.Single(await _store.GetCaptureItemsAsync(session));
+        Assert.Null(item.Kind);
+        await _store.CorrectCaptureItemAsync(work, item, false, null, true, "PRIVATE-corrected-name");
+        var first = await _store.ExportWorkArchivesAsync(work, _database.DirectoryPath, ScenarioWorkArchiveFormat.CloudStructure);
+        using var cloud = ZipFile.OpenRead(first.CloudStructure!);
+        var attributed = Assert.Single(await RowsAsync(cloud, "occurrences.jsonl"));
+        var speakerId = attributed.GetProperty("speakerId").GetInt32();
+        var speaker = Assert.Single((await JsonAsync(cloud, "speakers.json")).EnumerateArray());
+        Assert.Equal(speakerId, speaker.GetProperty("id").GetInt32());
+        Assert.Equal(1, speaker.GetProperty("dialogueCount").GetInt32());
+        Assert.DoesNotContain("PRIVATE", await TextAsync(cloud, "occurrences.jsonl"));
+
+        await _store.AppendCaptureAsync(session, new(2, DateTimeOffset.UtcNow, Source, "PRIVATE-name-only", CaptureRole.Name), rules);
+        var after = await _store.ExportWorkArchivesAsync(work, _database.DirectoryPath, ScenarioWorkArchiveFormat.LocalOnlyFull);
+        using var local = ZipFile.OpenRead(after.LocalOnlyFull!);
+        Assert.Contains("PRIVATE-name-only", await TextAsync(local, "originals.jsonl"));
+        Assert.NotEqual((await JsonAsync(cloud, "manifest.json")).GetProperty("recordVersion").GetRawText(),
+            (await JsonAsync(local, "manifest.json")).GetProperty("recordVersion").GetRawText());
+    }
+
+    [Fact]
+    public async Task PartlyDeletedReceiveRetainsOnlySurvivingOriginalSpansAtTheirOriginalCoordinates()
+    {
+        var work = await CreateWorkAsync("fixture");
+        var session = await CaptureAsync(work, ["「PRIVATE-remove」\n「PRIVATE-keep」"]);
+        var items = await _store.GetCaptureItemsAsync(session);
+        var removed = Assert.Single(items, row => row.Text.Contains("PRIVATE-remove"));
+        var kept = Assert.Single(items, row => row.Text.Contains("PRIVATE-keep"));
+        await _store.DeleteCaptureOccurrenceAsync(work, await _store.GetCaptureOccurrenceDeletionTargetAsync(work,
+            new(removed.Id, removed.StartPosition, removed.EndPosition)));
+        var result = await _store.ExportWorkArchivesAsync(work, _database.DirectoryPath, ScenarioWorkArchiveFormat.LocalOnlyFull);
+        using var local = ZipFile.OpenRead(result.LocalOnlyFull!);
+        var original = Assert.Single(await RowsAsync(local, "originals.jsonl"));
+        var fragment = original.GetProperty("text").GetString()!;
+        var start = kept.Start - original.GetProperty("offsetUtf16").GetInt32();
+        Assert.Equal(kept.Text, fragment.Substring(start, kept.Length));
+        Assert.DoesNotContain("PRIVATE-remove", fragment);
+    }
+
     private async Task<long> CreateWorkAsync(string id)
     {
         await _store.UpsertAsync(new(id, $"PRIVATE-title-{id}", "PRIVATE-executable.exe", null, null, null, GameCardStatus.Unknown));
