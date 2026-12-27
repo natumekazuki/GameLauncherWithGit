@@ -64,7 +64,8 @@ public partial class Capture
                 ? play.Profile?.Id ?? profiles.FirstOrDefault()?.Id ?? 0
                 : game is null ? 0 : profiles.FirstOrDefault(profile => profile.GameId == game.Id)?.Id ?? 0;
             await LoadProfileAsync();
-            _offerLaunchPreview = ViewingSetup && _snapshot is { Preview: true, Connected: true } && _snapshot.Profile?.Id == _profileId;
+            _offerLaunchPreview = ViewingSetup && _snapshot.Profile?.Enabled == true && _snapshot.Profile.Id == _profileId
+                && _snapshot.PlayGameId == SelectedGameId && (_snapshot.Preview || _snapshot.NeedsProcess);
         }
         catch (Exception ex) when (!_stop.IsCancellationRequested)
         {

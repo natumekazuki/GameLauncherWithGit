@@ -12,6 +12,8 @@ public sealed record CaptureSelection(string HookCode, string HookName, ulong Co
 
 public sealed record CaptureRules
 {
+    [System.Text.Json.Serialization.JsonInclude]
+    internal bool PreferenceSaved { get; init; }
     public CaptureSelection[] Selections { get; init; } = [];
     public bool SplitDialogue { get; init; } = true;
     public bool OutsideIsNarration { get; init; }
