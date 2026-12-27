@@ -45,6 +45,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
     private bool _connectionLost;
     private bool _needsProcess;
     private bool _preview, _connecting, _paused;
+    private bool _suggestPreviewSources;
     private long _pathEpoch;
     private CaptureProcess? _process;
     private string _status = "未接続";
@@ -181,7 +182,8 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
                     segment.Start, segment.Length, label?.Id, label?.Name, label?.Kind, segment.Speaker, false, false, false));
             }
         }
-        var speakers = ScenarioTextProcessor.MatchSpeakers(events, items, DateTimeOffset.UtcNow);
+        var observedThrough = events.LastOrDefault()?.ReceivedAt + ScenarioTextProcessor.SpeakerResolutionDelay ?? DateTimeOffset.UtcNow;
+        var speakers = ScenarioTextProcessor.MatchSpeakers(events, items, observedThrough);
         return items.Select(item => speakers.TryGetValue(item.Id, out var speaker) ? item with { Speaker = speaker } : item).ToArray();
     }
 
@@ -221,7 +223,12 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
                 _speakerPending.Clear();
                 _buffer.Clear(); _candidates.Clear(); _attempted.Clear(); _currentSelections.Clear(); _bufferBytes = 0;
             }
-            if (profile.BodyExecutablePath is { } path)
+            if (launched && _recordTargets is not null)
+            {
+                await TryPrepareTrackedLaunchCoreAsync();
+                return !profile.HasConfirmedRecordingSetup;
+            }
+            if (profile.BodyExecutablePath is { } path && profile.HasConfirmedRecordingSetup)
             {
                 if (await FindConfiguredBodyAsync(profile.Id, path) is { } candidate)
                 {
@@ -307,6 +314,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
         {
             await FinishCoreAsync();
             profile = (await _store.GetCaptureProfilesAsync()).Single(x => x.Id == profile.Id);
+            if (!profile.Enabled) throw new InvalidOperationException("作品の記録を有効にしてください。");
             if (requiredPath is not null && (!profile.HasConfirmedRecordingSetup
                 || !string.Equals(profile.BodyExecutablePath, requiredPath, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("ゲームの記録設定が更新されました。");
@@ -314,6 +322,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
             lock (_gate)
             {
                 _active = true; _connected = false; _needsProcess = false; _preview = true; _paused = false; _session = null;
+                _suggestPreviewSources = preview && profile.Rules.Selections.Length == 0;
                 _connectionLost = false;
                 _sequence = _received = _saved = _lost = 0; _status = "接続中";
                 _process = null; _lastBodyPosition = null;
@@ -390,6 +399,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
         Process? currentPlayProcess = null;
         long? session = null;
         var persisted = (await _store.GetCaptureProfilesAsync()).Single(x => x.Id == profile.Id);
+        if (!persisted.Enabled) throw new InvalidOperationException("作品の記録を有効にしてください。");
         profile = persisted with { Rules = profile.Rules, BodyExecutablePath = target.Path };
         try
         {
@@ -493,6 +503,8 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
                 _candidates[source.Key] = new(source, CaptureRole.None, null)
                 { Samples = samples.TakeLast(MaxCandidateSamples - 1).Append(sample).ToArray() };
             }
+            if (_preview && _suggestPreviewSources)
+                _profile = _profile with { Rules = ScenarioTextProcessor.SuggestPreviewSources(_profile.Rules, _candidates.Values) };
             RefreshCandidates(_profile.Rules);
             if (_preview) { _status = "テスト受信中（保存しません）"; return; }
             if (_session is null) return;
@@ -685,6 +697,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
         lock (_gate)
         {
             if (_profile?.Id != profile.Id) return;
+            if (preview) _suggestPreviewSources = false;
             profile = _profile with { Rules = rules }; _profile = profile;
             if (selectedSource is not null)
             {
@@ -797,6 +810,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
             if (_connectionChanged is not null) _host.ConnectionChanged -= _connectionChanged;
             _connectionOutput = null; _connectionChanged = null;
             _active = false; _finishing = true; _connected = false; _needsProcess = true; _preview = false; _paused = false;
+            _suggestPreviewSources = false;
             _rangeStart = null;
             body = _body; _body = null; session = _session;
             if (!_status.Contains("失敗")) _status = "取得終了";

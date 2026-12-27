@@ -258,12 +258,37 @@ public sealed partial class ScenarioCaptureService
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
                 if (CurrentPlayTarget.Profile is null) continue;
-                try { await RunOperationAsync(RefreshPlayTargetCoreAsync); }
+                try
+                {
+                    await RunOperationAsync(async () =>
+                    {
+                        await RefreshPlayTargetCoreAsync();
+                        await TryPrepareTrackedLaunchCoreAsync();
+                    });
+                }
                 catch (Exception ex) when (!_stop.IsCancellationRequested)
                 { _logger.LogWarning(ex, "Unable to refresh the current scenario record target."); }
             }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+    }
+
+    private async Task TryPrepareTrackedLaunchCoreAsync()
+    {
+        CaptureProfile profile;
+        Process tracked;
+        lock (_gate)
+        {
+            if (!_active || !_needsProcess || _connecting || _body is not null || _launchBodyHandoff is not null
+                || CurrentPlayRecordId is null || _profile is not { Enabled: true } active
+                || active.Id != _playProfile?.Id || _playProcess is not { } process || process.HasExited) return;
+            profile = active;
+            tracked = process;
+        }
+        if (!GetProcesses().Any(candidate => candidate.Id == tracked.Id)) return;
+        var preview = !profile.HasConfirmedRecordingSetup;
+        await SelectProcessCoreAsync(tracked.Id, preview, preview ? null : profile.BodyExecutablePath,
+            tracked.StartTime.ToUniversalTime());
     }
 
     internal async Task RefreshPlayTargetCoreAsync()

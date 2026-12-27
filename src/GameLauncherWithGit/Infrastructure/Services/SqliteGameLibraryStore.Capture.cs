@@ -15,7 +15,7 @@ public sealed partial class SqliteGameLibraryStore
             CREATE TABLE IF NOT EXISTS CaptureGames (
                 Id INTEGER PRIMARY KEY AUTOINCREMENT,
                 CurrentGameId TEXT NULL UNIQUE REFERENCES Games(Id) ON DELETE SET NULL,
-                Title TEXT NOT NULL, Enabled INTEGER NOT NULL DEFAULT 1,
+                Title TEXT NOT NULL, Enabled INTEGER NOT NULL DEFAULT 0,
                 BodyExecutablePath TEXT NULL, SettingsJson TEXT NOT NULL DEFAULT '{}');
             CREATE TABLE IF NOT EXISTS ScenarioBranchHistory (
                 RecordId INTEGER PRIMARY KEY REFERENCES CaptureGames(Id),
@@ -106,8 +106,8 @@ public sealed partial class SqliteGameLibraryStore
         await using var connection = await OpenConnectionAsync(default);
         await using var transaction = connection.BeginTransaction();
         await using var insert = CaptureCommand(connection, transaction, """
-            INSERT INTO CaptureGames(CurrentGameId,Title)
-            SELECT Id,Title FROM Games WHERE Id=$game
+            INSERT INTO CaptureGames(CurrentGameId,Title,Enabled)
+            SELECT Id,Title,0 FROM Games WHERE Id=$game
             ON CONFLICT(CurrentGameId) DO NOTHING;
             """, ("$game", gameId));
         var created = await insert.ExecuteNonQueryAsync() == 1;
