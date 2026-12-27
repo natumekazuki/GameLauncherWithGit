@@ -20,7 +20,8 @@ public interface IScenarioCaptureStore
     Task EndCaptureSessionAsync(long sessionId);
     Task<IReadOnlyList<CaptureSession>> GetCaptureSessionsAsync(long profileId);
     Task<CaptureTextItem?> GetLatestCaptureTextAsync(long recordId, long? sessionId);
-    Task<bool> AppendCaptureAsync(long sessionId, CaptureReceived received, CaptureRules rules, bool startsAfterGap = false);
+    Task<bool> AppendCaptureAsync(long sessionId, CaptureReceived received, CaptureRules rules);
+    Task RecordCaptureDiscontinuitiesAsync(IReadOnlyCollection<CaptureEventKey> gaps);
     Task<IReadOnlyList<CaptureTextItem>> GetCaptureItemsAsync(long sessionId, int limit = 200, int offset = 0, long? labelId = null, bool unclassifiedOnly = false, bool latest = false);
     Task CorrectCaptureSpeakerAsync(long recordId, CaptureTextItem expected, string? speaker);
     Task ResolveCaptureSpeakersAsync(long sessionId, DateTimeOffset since, DateTimeOffset now, IReadOnlyCollection<long>? sequences = null);

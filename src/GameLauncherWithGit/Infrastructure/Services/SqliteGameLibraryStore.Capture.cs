@@ -76,10 +76,9 @@ public sealed partial class SqliteGameLibraryStore
                 FOREIGN KEY(SessionId,ReceiveSequence) REFERENCES CaptureEvents(SessionId,ReceiveSequence) ON DELETE CASCADE);
             CREATE INDEX IF NOT EXISTS IX_CaptureEventImages_Image ON CaptureEventImages(ImageId);
             CREATE TABLE IF NOT EXISTS CaptureDiscontinuities (
-                SessionId INTEGER NOT NULL,
+                SessionId INTEGER NOT NULL REFERENCES CaptureSessions(Id),
                 ReceiveSequence INTEGER NOT NULL,
-                PRIMARY KEY(SessionId,ReceiveSequence),
-                FOREIGN KEY(SessionId,ReceiveSequence) REFERENCES CaptureEvents(SessionId,ReceiveSequence) ON DELETE CASCADE);
+                PRIMARY KEY(SessionId,ReceiveSequence));
             CREATE TABLE IF NOT EXISTS CaptureBookmarks (
                 SessionId INTEGER NOT NULL,
                 ReceiveSequence INTEGER NOT NULL,
@@ -274,7 +273,7 @@ public sealed partial class SqliteGameLibraryStore
         }
     }
 
-    public async Task<bool> AppendCaptureAsync(long sessionId, CaptureReceived received, CaptureRules rules, bool startsAfterGap = false)
+    public async Task<bool> AppendCaptureAsync(long sessionId, CaptureReceived received, CaptureRules rules)
     {
         Interlocked.Increment(ref _captureWritesPending);
         try
@@ -301,18 +300,41 @@ public sealed partial class SqliteGameLibraryStore
                 ("$time", received.ReceivedAt.ToUniversalTime().ToString("O")), ("$role", (int)received.Role), ("$text", received.Text));
             var inserted = await addEvent.ExecuteNonQueryAsync() == 1;
             if (inserted) await InsertCaptureItemsAsync(connection, transaction, sessionId, received, rules, labels);
-            if (inserted && startsAfterGap)
-            {
-                await using var gap = CaptureCommand(connection, transaction, """
-                    INSERT INTO CaptureDiscontinuities(SessionId,ReceiveSequence) VALUES($session,$sequence)
-                    """, ("$session", sessionId), ("$sequence", received.Sequence));
-                await gap.ExecuteNonQueryAsync();
-            }
             await transaction.CommitAsync();
             if (inserted) ScheduleScenarioMatching(owner);
             return inserted;
         }
         finally { Interlocked.Decrement(ref _captureWritesPending); }
+    }
+
+    public async Task RecordCaptureDiscontinuitiesAsync(IReadOnlyCollection<CaptureEventKey> gaps)
+    {
+        await EnsureInitializedAsync(default);
+        await using var connection = await OpenConnectionAsync(default);
+        await using var transaction = connection.BeginTransaction();
+        var changed = new HashSet<long>();
+        foreach (var session in gaps.GroupBy(gap => gap.SessionId))
+        {
+            var owner = await CaptureOwnerAsync(connection, transaction, session.Key);
+            foreach (var gap in session)
+            {
+                // The lost position may have no event, and replayed samples can reach the writer out of order.
+                await using var insert = CaptureCommand(connection, transaction, """
+                    INSERT INTO CaptureDiscontinuities(SessionId,ReceiveSequence) VALUES($session,$sequence)
+                    ON CONFLICT DO NOTHING;
+                    """, ("$session", session.Key), ("$sequence", gap.Sequence));
+                if (await insert.ExecuteNonQueryAsync() == 0) continue;
+                changed.Add(owner);
+                await using var invalidate = CaptureCommand(connection, transaction, """
+                    UPDATE ScenarioMaterialState SET Revision=Revision+1,
+                        Dirty=CASE WHEN ($session,$sequence)<=(CursorSession,CursorSequence) THEN 1 ELSE Dirty END
+                    WHERE CaptureGameId=$game
+                    """, ("$session", session.Key), ("$sequence", gap.Sequence), ("$game", owner));
+                await invalidate.ExecuteNonQueryAsync();
+            }
+        }
+        await transaction.CommitAsync();
+        foreach (var owner in changed) ScheduleScenarioMatching(owner);
     }
 
     private const string CaptureItemColumns = """

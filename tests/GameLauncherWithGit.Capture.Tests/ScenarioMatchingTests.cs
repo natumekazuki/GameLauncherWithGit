@@ -360,19 +360,25 @@ public sealed class ScenarioMatchingTests : IDisposable
     {
         var game = await CreateAsync();
         var texts = Common.Take(3).ToArray();
+        long gapSession = 0;
         for (var run = 0; run < 2; run++)
         {
             var session = await _store.BeginCaptureSessionAsync(game);
+            if ((run == 0) == gapInFirst) gapSession = session;
             for (var i = 0; i < texts.Length; i++)
             {
                 await _store.AppendCaptureAsync(session,
                     new(i + 1, DateTimeOffset.UtcNow, Source, texts[i], CaptureRole.Body),
-                    new() { OutsideIsNarration = true }, startsAfterGap: i == 1 && (run == 0) == gapInFirst);
+                    new() { OutsideIsNarration = true });
             }
             await _store.EndCaptureSessionAsync(session);
         }
+        var before = await _store.ReadMaterialForTestAsync(game);
+        Assert.NotEmpty(before.Matches);
+        await _store.RecordCaptureDiscontinuitiesAsync([new(gapSession, 2)]);
         var evidence = await _store.ReadMaterialForTestAsync(game);
         Assert.True(evidence.MatchingComplete);
+        Assert.NotEqual(before.Version, evidence.Version);
         Assert.Equal(6, evidence.Occurrences.Count);
         Assert.Empty(evidence.Matches);
     }

@@ -573,7 +573,8 @@ public sealed class ScenarioCaptureTests : IDisposable
             foreach (var sample in candidate.Samples)
                 await _store.AppendCaptureAsync(oracleSession, new(sample.Sequence, sample.ReceivedAt, candidate.Source, sample.Text, candidate.Role, candidate.LabelId), rules);
         await _store.ResolveCaptureSpeakersAsync(oracleSession, preview[0].ReceivedAt, DateTimeOffset.UtcNow);
-        Assert.Equal(ScenarioTextProcessor.FormatTxt(await _store.GetCaptureItemsAsync(oracleSession)), ScenarioTextProcessor.FormatTxt(preview));
+        Assert.Equal((await _store.GetCaptureItemsAsync(oracleSession)).Select(row => (row.Text, row.LabelName, row.Kind, row.Speaker)),
+            preview.Select(row => (row.Text, row.LabelName, row.Kind, row.Speaker)));
         await manager.SaveRulesAsync(rules with { Selections = [rules.Selections[0] with { Role = CaptureRole.None }, rules.Selections[1]] });
         Assert.Empty(manager.Snapshot.PreviewItems);
         var narration = Assert.Single(await _store.GetCaptureLabelsAsync(profile.Id), x => x.Kind == CaptureKind.Narration);
@@ -669,10 +670,49 @@ public sealed class ScenarioCaptureTests : IDisposable
         var name = source with { Address = 9, HookName = "name" };
         var rules = new CaptureRules();
         await _store.AppendCaptureAsync(session, new(1, moment, source, "「合成の発言」", CaptureRole.Body), rules);
-        await _store.AppendCaptureAsync(session, new(2, moment.AddMilliseconds(20), name, "別の話者", CaptureRole.Name), rules, startsAfterGap: true);
+        await _store.RecordCaptureDiscontinuitiesAsync([new(session, 2)]);
+        await _store.AppendCaptureAsync(session, new(2, moment.AddMilliseconds(20), name, "別の話者", CaptureRole.Name), rules);
         await _store.ResolveCaptureSpeakersAsync(session, moment, DateTimeOffset.UtcNow);
         var item = Assert.Single(await _store.ReadRecordForTestAsync(profile.Id));
         Assert.Null(item.Speaker);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BackfilledNameKeepsReceiveOrderAcrossSelectedSourceLoss(bool selectedSourceLost)
+    {
+        await StartAsync();
+        var host = new FakeHost();
+        await using var manager = new ScenarioCaptureService(_store, host, NullLogger<ScenarioCaptureService>.Instance);
+        Assert.True(await manager.BeginGameAsync("game"));
+        await manager.SelectProcessAsync(Environment.ProcessId);
+        var body = Source with { ProcessId = (uint)Environment.ProcessId };
+        var name = body with { Address = 101, HookName = "name" };
+        var unused = body with { Address = 102, HookName = "unused" };
+        var bodySource = new CaptureSelection(body.HookCode, body.HookName, body.Context, body.Context2, CaptureRole.Body);
+        var rules = new CaptureRules { Selections = [bodySource] };
+        await manager.SaveRulesAsync(rules);
+        await manager.ConfirmProcessAsync();
+        var session = manager.Snapshot.SessionId!.Value;
+        var start = DateTimeOffset.UtcNow;
+
+        host.Emit(name, "");
+        host.Emit(body, "「合成の発言」");
+        host.Emit(selectedSourceLost ? body : unused, new string('長', 1024 * 1024 + 1));
+        host.Emit(name, "合成の話者");
+        await manager.SaveRulesAsync(rules with
+        {
+            Selections = [bodySource, new(name.HookCode, name.HookName, name.Context, name.Context2, CaptureRole.Name)]
+        }, name);
+        await manager.FlushPendingAsync();
+        await _store.ResolveCaptureSpeakersAsync(session, start, DateTimeOffset.UtcNow.AddSeconds(3));
+
+        var line = Assert.Single(await _store.GetCaptureItemsAsync(session));
+        Assert.Equal(2, line.Sequence);
+        Assert.Equal(selectedSourceLost ? null : "合成の話者", line.Speaker);
+        Assert.False(await _store.HasGapBetweenForTestAsync(new(session, 0), new(session, 2)));
+        Assert.Equal(selectedSourceLost, await _store.HasGapBetweenForTestAsync(new(session, 2), new(session, 4)));
     }
 
     public void Dispose() => _database.Dispose();

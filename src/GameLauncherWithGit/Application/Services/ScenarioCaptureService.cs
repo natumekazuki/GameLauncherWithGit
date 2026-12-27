@@ -24,6 +24,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
     private readonly LinkedList<CaptureReceived> _buffer = [];
     private readonly Dictionary<string, CaptureCandidate> _candidates = [];
     private readonly Dictionary<string, long> _attempted = [];
+    private readonly HashSet<CaptureEventKey> _unwrittenGaps = [];
     private readonly Dictionary<string, (CaptureRole Role, long? Label)> _currentSelections = [];
     private int _bufferBytes;
     private int _pendingBytes;
@@ -46,14 +47,12 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
     private bool _needsProcess;
     private bool _preview, _connecting, _paused;
     private bool _suggestPreviewSources;
-    private long _pathEpoch;
     private CaptureProcess? _process;
     private string _status = "未接続";
     private readonly List<SpeakerPending> _speakerPending = [];
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _writerTask, _resolverTask;
-    private sealed record WriteWork(long Session, CaptureReceived? Received, CaptureRules Rules, TaskCompletionSource? Barrier = null,
-        long CaptureEpoch = 0);
+    private sealed record WriteWork(long Session, CaptureReceived? Received, CaptureRules Rules, TaskCompletionSource? Barrier = null);
     private sealed record SpeakerPending(long Session, long Sequence, DateTimeOffset ReceivedAt);
 
     public event Action? StateChanged;
@@ -434,7 +433,7 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
                     _continuation = null;
                     _playEpoch++;
                 }
-                _profile = profile; _session = session; _preview = false; _paused = paused; _pathEpoch++;
+                _profile = profile; _session = session; _preview = false; _paused = paused;
                 _operationVersion++;
                 _sequence = _received = _saved = _lost = 0;
                 _lastBodyPosition = paused ? null : new(session.Value, 0, 0);
@@ -508,7 +507,11 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
             var (role, label) = Selection(source, _profile.Rules);
             var received = new CaptureReceived(++_sequence, receivedAt, source, text, role, label);
             var size = text.Length * 2L;
-            if (size > MaxBytes) { Lose("receive-size"); return; }
+            if (size > MaxBytes)
+            {
+                Lose("receive-size", role != CaptureRole.None ? new(_session.Value, received.Sequence) : null);
+                return;
+            }
             _buffer.AddLast(received); _bufferBytes += (int)size;
             while (_buffer.First is { } first && (_buffer.Count > MaxEvents || _bufferBytes > MaxBytes
                 || first.Value.ReceivedAt < received.ReceivedAt.AddSeconds(-30)
@@ -522,10 +525,10 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
         }
     }
 
-    private void Lose(string stage)
+    private void Lose(string stage, CaptureEventKey? gap = null)
     {
         _lost++;
-        if (_session is not null && stage != "candidate-buffer") _pathEpoch++;
+        if (gap is not null) _unwrittenGaps.Add(gap);
         _logger.LogWarning("Capture data was discarded. game={Game} stage={Stage}", _profile?.Id, stage);
     }
 
@@ -534,8 +537,11 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
         if (_attempted.TryGetValue(received.Source.Key, out var water) && received.Sequence <= water) return;
         _attempted[received.Source.Key] = received.Sequence;
         var size = received.Text.Length * 2;
-        if (_pendingBytes + size > MaxBytes || !_writes.Writer.TryWrite(new(session, received, rules,
-            CaptureEpoch: _pathEpoch))) { Lose("save-queue"); return; }
+        if (_pendingBytes + size > MaxBytes || !_writes.Writer.TryWrite(new(session, received, rules)))
+        {
+            Lose("save-queue", new(session, received.Sequence));
+            return;
+        }
         _pendingBytes += size;
         if (received.Role == CaptureRole.Body && !string.IsNullOrWhiteSpace(received.Text))
         {
@@ -550,7 +556,8 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
         {
             RequireFormalConnection();
             if (_paused) return;
-            _paused = true; _pathEpoch++;
+            _paused = true;
+            _unwrittenGaps.Add(new(_session!.Value, _sequence + 1));
             _operationVersion++;
             _lastBodyPosition = null;
             _buffer.Clear(); _bufferBytes = 0;
@@ -644,23 +651,19 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
 
     private async Task WriteLoopAsync()
     {
-        (long Session, long Epoch)? lastSaved = null;
-        long? failedSession = null;
         await foreach (var work in _writes.Reader.ReadAllAsync())
         {
-            if (work.Barrier is not null) { work.Barrier.TrySetResult(); continue; }
+            if (work.Barrier is { } barrier)
+            {
+                try { await SaveGapsAsync(); barrier.TrySetResult(); }
+                catch (Exception ex) { barrier.TrySetException(ex); }
+                continue;
+            }
             var received = work.Received!;
             try
             {
-                var position = (work.Session, work.CaptureEpoch);
-                var saved = await _store.AppendCaptureAsync(work.Session, received, work.Rules,
-                    startsAfterGap: failedSession == work.Session || (lastSaved is { } previous
-                        && previous.Session == work.Session && previous.Epoch != work.CaptureEpoch));
-                if (saved)
-                {
-                    lastSaved = position;
-                    failedSession = null;
-                }
+                await SaveGapsAsync();
+                var saved = await _store.AppendCaptureAsync(work.Session, received, work.Rules);
                 lock (_gate)
                 {
                     if (_session == work.Session && saved) _saved++;
@@ -677,12 +680,27 @@ public sealed partial class ScenarioCaptureService : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                failedSession = work.Session;
                 _logger.LogError(ex, "Capture save failed. session={Session} stage=save", work.Session);
-                lock (_gate) if (_session == work.Session) { _lost++; _status = "保存失敗（一部の受信は未保存です）"; }
+                lock (_gate)
+                {
+                    _unwrittenGaps.Add(new(work.Session, received.Sequence));
+                    if (_session == work.Session) { _lost++; _status = "保存失敗（一部の受信は未保存です）"; }
+                }
             }
             finally { lock (_gate) _pendingBytes -= received.Text.Length * 2; }
         }
+    }
+
+    private async Task SaveGapsAsync()
+    {
+        CaptureEventKey[] gaps;
+        lock (_gate)
+        {
+            if (_unwrittenGaps.Count == 0) return;
+            gaps = _unwrittenGaps.ToArray();
+        }
+        await _store.RecordCaptureDiscontinuitiesAsync(gaps);
+        lock (_gate) _unwrittenGaps.ExceptWith(gaps);
     }
 
     private async Task ResolveLoopAsync()
