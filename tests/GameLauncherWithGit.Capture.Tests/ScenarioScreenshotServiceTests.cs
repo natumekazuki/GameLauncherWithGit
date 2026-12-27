@@ -834,6 +834,8 @@ public sealed class ScenarioScreenshotServiceTests : IAsyncDisposable
     {
         public Task SaveCaptureBookmarkAsync(ScreenshotTarget target, DateTimeOffset markedAt) => inner.SaveCaptureBookmarkAsync(target, markedAt);
         public Task<IReadOnlyList<CaptureBookmark>> GetCaptureBookmarksAsync(long recordId) => inner.GetCaptureBookmarksAsync(recordId);
+        public Task<ScenarioWorkArchives> ExportWorkArchivesAsync(long profileId, string destination, ScenarioWorkArchiveFormat format,
+            CancellationToken cancellationToken = default) => inner.ExportWorkArchivesAsync(profileId, destination, format, cancellationToken);
         public TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task<ScenarioScreenshot> SaveScreenshotAsync(ScreenshotTarget target, ScreenshotImageData image,

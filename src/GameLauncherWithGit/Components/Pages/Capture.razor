@@ -3,7 +3,6 @@
 @using GameLauncherWithGit.Application.Services
 @using GameLauncherWithGit.Infrastructure.Abstractions
 @using GameLauncherWithGit.Components
-@using System.Text
 @implements IAsyncDisposable
 @inject IScenarioCaptureStore Store
 @inject IScenarioHistoryStore HistoryStore
@@ -162,6 +161,7 @@
             }
             @if (ready)
             {
+                <button type="button" class="secondary-button capture-text-button" @onclick="OpenExport" disabled="@(_busy || _profile is null)"><CaptureIcon Name="Export" />書き出し</button>
                 <button @ref="_toolsButton" type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" aria-haspopup="dialog" disabled="@_busy"><CaptureIcon Name="Settings" />その他</button>
                 <section id="capture-tools-menu" class="capture-action-popover" popover="auto" role="dialog" aria-label="その他の操作">
                     @if (ViewingLiveRecord && displayedPlay is { CanFinish: true })
@@ -194,10 +194,6 @@
                             <button type="button" class="secondary-button capture-text-button" aria-label="スクリーンショット設定" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenScreenshotSettings" disabled="@_busy"><CaptureIcon Name="Camera" />撮影設定</button>
                         }
                         <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="OpenExtractionSettings" disabled="@_busy"><CaptureIcon Name="Settings" />抽出設定</button>
-                        @if (!_unregisteredOnly)
-                        {
-                            <button type="button" class="secondary-button capture-text-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, OpenExportAsync)" disabled="@(_busy || _recordId == 0)"><CaptureIcon Name="Export" />書き出し</button>
-                        }
                         <button type="button" class="secondary-button" popovertarget="capture-tools-menu" popovertargetaction="hide" @onclick="() => AtScopeAsync(displayedScope, () => OpenSavedScenesAsync(displayedScope!))" disabled="@(_busy || _recordId == 0)">保存済みの手動場面</button>
                         @if (_screenshotCountsError is not null)
                         {
@@ -781,22 +777,18 @@
 
 @if (_exportDraft is { } export)
 {
-    <div class="modal-backdrop"><section id="capture-editor" class="capture-dialog" role="dialog" aria-modal="true" aria-labelledby="capture-export-title">
-        <header class="capture-dialog-header"><h2 id="capture-export-title">書き出し</h2><div class="capture-dialog-feedback">@if (_error is { } exportError) { <CaptureFailureDetails Label="出力失敗" Detail="@exportError" /> }</div><button class="secondary-button capture-icon-button" title="キャンセル" aria-label="キャンセル" @onclick="CloseEditors" disabled="@_busy"><CaptureIcon Name="Close" /></button></header>
-        <p class="capture-export-scope">@export.Description</p>
-        <fieldset class="capture-export-mode" disabled="@_busy">
-            <legend>書き出し形式</legend>
-            <label><input type="radio" name="capture-export-content" value="txt" checked="@(_exportFormat == ExportFormat.Text)" @onchange="() => _exportFormat = ExportFormat.Text" /><span>本文TXT</span></label>
-            <label><input type="radio" name="capture-export-content" value="structure" checked="@(_exportFormat == ExportFormat.Structure)" @onchange="() => _exportFormat = ExportFormat.Structure" /><span>構造情報ZIP（本文・画像本体なし）</span></label>
-            <label><input type="radio" name="capture-export-content" value="full" checked="@(_exportFormat == ExportFormat.Full)" @onchange="() => _exportFormat = ExportFormat.Full" /><span>完全版ZIP（本文・画像を含む）</span></label>
-        </fieldset>
-        @if (AvailableRangeTags.Length > 0)
-        {
-            <CaptureTagsEditor Label="このタグの区間だけ含める" @bind-Tags="_exportIncludeTags" AvailableTags="AvailableRangeTags" AllowCreate="false" Disabled="_busy" />
-            <CaptureTagsEditor Label="このタグの区間を除外" @bind-Tags="_exportExcludeTags" AvailableTags="AvailableRangeTags" AllowCreate="false" Disabled="_busy" />
-            <p class="capture-muted">各欄はいずれかのタグに一致する区間が対象。重なる部分は除外を優先します。</p>
-        }
-        <div class="capture-dialog-actions" aria-busy="@(_busy ? "true" : "false")"><button @ref="_exportSaveButton" class="launch-button capture-text-button" @onclick="() => SaveExportAsync(export)" disabled="@_busy"><CaptureIcon Name="@(_exportFormat == ExportFormat.Text ? "Export" : "Archive")" />@(_exportFormat == ExportFormat.Text ? "TXTを保存" : "ZIPを保存")</button></div>
+    <div class="modal-backdrop"><section id="capture-editor" class="capture-dialog capture-archive-dialog" role="dialog" aria-modal="true" aria-labelledby="capture-export-title">
+        <header class="capture-dialog-header">
+            <h2 id="capture-export-title">作品全体を書き出す</h2>
+            @if (_error is { } error) { <CaptureFailureDetails Label="出力失敗" Detail="@error" /> }
+            <button class="secondary-button capture-icon-button" aria-label="閉じる" @onclick="CloseEditors" disabled="@_busy"><CaptureIcon Name="Close" /></button>
+        </header>
+        <strong class="capture-archive-title">@export.Title</strong>
+        <div class="capture-archive-actions" aria-busy="@_busy">
+            <button type="button" class="launch-button" disabled="@_busy" @onclick="() => SaveExportAsync(export, ScenarioWorkArchiveFormat.Both)">両方のZIP</button>
+            <button type="button" class="secondary-button" disabled="@_busy" @onclick="() => SaveExportAsync(export, ScenarioWorkArchiveFormat.LocalOnlyFull)">ローカル完全版</button>
+            <button type="button" class="secondary-button" disabled="@_busy" @onclick="() => SaveExportAsync(export, ScenarioWorkArchiveFormat.CloudStructure)">クラウド構造版</button>
+        </div>
     </section></div>
 }
 
@@ -840,15 +832,10 @@
     private HistoryDialog _historyDialog;
     private CaptureHistoryCounts _historyCounts = new(0, 0, 0);
     private IReadOnlyList<CaptureDeletionTarget> _deletionTargets = [];
-    private string[] _rangeTags = [], _exportIncludeTags = [], _exportExcludeTags = [];
-    private enum ExportFormat { Text, Structure, Full }
+    private string[] _rangeTags = [];
     private ExportDraft? _exportDraft;
     private bool _exportOpen => _exportDraft is not null;
-    private sealed record ExportDraft(DisplayedScope Scope, ScenarioArchiveSelection Selection, string Description,
-        string ProfileTitle, string? FileScopeLabel, string? RangeName);
-    private ExportFormat _exportFormat;
-    private bool _focusExportSave;
-    private ElementReference _exportSaveButton;
+    private sealed record ExportDraft(long ProfileId, string Title);
     private string[] AvailableRangeTags => _gameTags.Select(x => x.Name).Concat(_ranges.SelectMany(x => x.Tags)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     private bool HistoryCaptureActive => _recordId != 0 && CaptureService.Snapshot is { Active: true, RecordId: { } active } && active == _recordId;
     private string HistoryDialogTitle => _historyDialog switch { HistoryDialog.Manage => "履歴管理", HistoryDialog.DeleteRow => "本文行を削除", HistoryDialog.DeleteSelected => "原文を削除", HistoryDialog.Clear => "全履歴を消去", HistoryDialog.DeleteImage => "添付画像を削除", _ => "" };
@@ -1022,11 +1009,6 @@
             _restoreToolsFocus = false;
             if (!EditorOpen && _toolsButton.Id is not null) await _toolsButton.FocusAsync(preventScroll: true);
         }
-        if (_focusExportSave && !_busy)
-        {
-            _focusExportSave = false;
-            if (_exportOpen) await _exportSaveButton.FocusAsync();
-        }
         await UpdateDetailFocusAsync();
     }
     private async Task PollAsync()
@@ -1136,7 +1118,7 @@
         _displayedScope = null;
         _historyScopes = [];
         _currentRecordId = null;
-        _exportFileScopeLabel = _scopeError = null;
+        _scopeError = null;
         _profile = _profiles.FirstOrDefault(x => x.Id == _profileId);
         _historyChoice = _profile?.GameId is null ? _profileId : 0;
         _labels = _profile is null ? [] : await Store.GetCaptureLabelsAsync(_profile.Id);
@@ -1764,7 +1746,7 @@
         _rowDeletion = null;
         _detailImageDeletion = null;
         // The popover item is hidden by the time its dialog receives focus.
-        _restoreToolsFocus |= _exportOpen || _savedScenes is not null || _historyDialog == HistoryDialog.Manage
+        _restoreToolsFocus |= _savedScenes is not null || _historyDialog == HistoryDialog.Manage
             || _screenshotSettingsOpen || (_settingsOpen && !_settingsForConnection);
         _savedScenes = null;
         CancelWindowPick(); _finishOpen = false; _finishTarget = null; _error = null; _independentFlowConfirm = false; _exportDraft = null; _screenshotSettingsOpen = false; _pausedCandidates = null; _partition = null; _settingsOpen = false; _bulkOpen = false; _historyDialog = HistoryDialog.None; _deletionTargets = []; _restoreFocus = true;
@@ -1795,77 +1777,26 @@
         });
     }
 
-    /// <summary>Opens the common export form with the structure-only format selected.</summary>
-    private Task OpenExportAsync()
+    private void OpenExport()
     {
-        if (_profile is not { } profile || _displayedScope is not { } scope || _unregisteredOnly)
-            return Task.CompletedTask;
-        // RunAsync の最初の await より前に適用中の条件を控える。新着で背後の一覧の条件が解除されることがある。
-        var selection = new ScenarioArchiveSelection(RangeId: _rangeId == 0 ? null : _rangeId,
-            UnclassifiedOnly: _filter == "none", Kind: FilterKind, TextSearch: _textSearch, SpeakerSearch: _speakerSearch);
-        var range = _ranges.FirstOrDefault(x => x.Id == selection.RangeId);
-        var classification = selection.UnclassifiedOnly ? "未判定"
-            : selection.Kind is { } kind ? ClassificationName(kind) : "分類すべて";
-        var description = string.Join(" · ", new[] { ScopeTitle, range is not null ? RangeName(range) : "全本文", classification }
-            .Concat(_speakerSearch.Length > 0 ? [$"名前：{_speakerSearch}"] : Array.Empty<string>())
-            .Concat(_textSearch.Length > 0 ? [$"本文：{_textSearch}"] : Array.Empty<string>()));
-        var draft = new ExportDraft(scope, selection, description, profile.Title, _exportFileScopeLabel, range?.Name);
-
-        return RunAsync(async () =>
-        {
-            var ranges = await Store.GetCaptureRangesAsync(scope.RecordId);
-            await RequireCurrentScopeAsync(scope);
-            _ranges = ranges;
-            _exportIncludeTags = _exportIncludeTags.Intersect(AvailableRangeTags, StringComparer.Ordinal).ToArray();
-            _exportExcludeTags = _exportExcludeTags.Intersect(AvailableRangeTags, StringComparer.Ordinal).ToArray();
-            _exportFormat = ExportFormat.Structure;
-            _exportDraft = draft; _focusEditor = true;
-        }, failureLabel: "出力準備失敗");
+        if (_busy || _profile is not { } profile) return;
+        _error = null;
+        _exportDraft = new(profile.Id, profile.Title);
+        _focusEditor = true;
     }
 
-    /// <summary>Sends the selected format through the existing scoped TXT or archive writer.</summary>
-    private Task SaveExportAsync(ExportDraft draft)
+    private Task SaveExportAsync(ExportDraft draft, ScenarioWorkArchiveFormat format) => RunAsync(async () =>
     {
-        if (!ReferenceEquals(draft, _exportDraft) || !IsDisplayed(draft.Scope)) return Task.CompletedTask;
-        var format = _exportFormat;
-        var selection = draft.Selection with { IncludeTags = _exportIncludeTags.ToArray(), ExcludeTags = _exportExcludeTags.ToArray() };
-        return RunAsync(async () =>
-        {
-            if (!ReferenceEquals(draft, _exportDraft)) return;
-            try { await WriteExportAsync(draft, format, selection); }
-            finally { _focusExportSave = ReferenceEquals(draft, _exportDraft); }
-        }, failureLabel: "出力失敗");
-    }
-
-    /// <summary>Writes the applied history selection to a new file after revalidating its scope.</summary>
-    private async Task WriteExportAsync(ExportDraft draft, ExportFormat exportFormat, ScenarioArchiveSelection selection)
-    {
-        var recordId = draft.Scope.RecordId;
-        // Both ZIP modes keep the existing access-level mapping and selection.
-        var archive = exportFormat != ExportFormat.Text;
-        var accessLevel = exportFormat == ExportFormat.Full ? ScenarioMaterialAccessLevel.Full : ScenarioMaterialAccessLevel.Structure;
-        var format = archive ? accessLevel == ScenarioMaterialAccessLevel.Structure ? "構造情報ZIP" : "完全版ZIP" : "本文TXT";
-        var folder = await Picker.PickFolderPathAsync($"{format}の保存先フォルダを選択");
+        if (!ReferenceEquals(draft, _exportDraft) || _profileId != draft.ProfileId) return;
+        var folder = await Picker.PickFolderPathAsync("書き出し先フォルダー");
         if (folder is null) return;
-        await RequireCurrentScopeAsync(draft.Scope);
-        if (!ReferenceEquals(draft, _exportDraft)) return;
-        var title = string.Concat(string.Join("-", new[] { draft.ProfileTitle, draft.FileScopeLabel, draft.RangeName }.OfType<string>())
-            .Select(x => Path.GetInvalidFileNameChars().Contains(x) ? '_' : x));
-        var modeSuffix = archive ? accessLevel == ScenarioMaterialAccessLevel.Structure ? "-structure" : "-full" : "";
-        var path = Path.Combine(folder, $"{title}{modeSuffix}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.{(archive ? "zip" : "txt")}");
-        // ZIP uses the shared projection and archive writer.
-        if (archive) await Task.Run(() => ScreenshotStore.ExportScenarioArchiveAsync(recordId, selection, path, accessLevel));
-        else
-        {
-            // TXT exports the effective text in history order without archive metadata.
-            var items = await Task.Run(() => Store.GetCaptureExportItemsAsync(recordId, selection));
-            await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
-            await using var writer = new StreamWriter(file, new UTF8Encoding(false));
-            await writer.WriteAsync(ScenarioTextProcessor.FormatTxt(items));
-            await writer.FlushAsync();
-        }
-        CloseEditors(); _message = $"{format}を保存しました：{Path.GetFileName(path)}";
-    }
+        if (!ReferenceEquals(draft, _exportDraft) || _profileId != draft.ProfileId || _stop.IsCancellationRequested)
+            throw ScopeChanged();
+        var files = await Task.Run(() => ScreenshotStore.ExportWorkArchivesAsync(draft.ProfileId, folder, format, _stop.Token));
+        CloseEditors();
+        var names = new[] { files.LocalOnlyFull, files.CloudStructure }.OfType<string>().Select(Path.GetFileName);
+        _message = $"ZIPを保存しました：{string.Join(" · ", names)}";
+    }, failureLabel: "出力失敗", refreshScope: false);
     public async ValueTask DisposeAsync()
     {
         CaptureService.LiveFeedCommitted -= OnLiveFeedCommitted;

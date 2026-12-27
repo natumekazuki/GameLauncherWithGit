@@ -29,22 +29,12 @@ public partial class Capture
     private long _historyChoice;
     private long? _currentRecordId;
     private IReadOnlyList<ScenarioHistoryScope> _historyScopes = [];
-    private string? _exportFileScopeLabel, _scopeError;
+    private string? _scopeError;
     private bool ShowHistoryScopes => _profile is not null &&
         (_historyScopes.Any(scope => scope.BranchRef is not null) || _profile.GameId is not null && _currentRecordId != _profileId);
     private string ViewedRecordLabel => ScenarioRecordLabels.ForRecord(_profileId, _displayedScope?.RecordId, _historyScopes);
     private string ScopeTitle => $"{_profile?.Title} · {ViewedRecordLabel}";
     private string CurrentScopeLabel => $"現在の記録範囲（{ScenarioRecordLabels.ForRecord(_profileId, _currentRecordId, _historyScopes)}）";
-
-    /// <summary>Preserves existing export file naming independently of the shared display labels.</summary>
-    private string ExportBranchFileLabel(ScenarioHistoryScope scope)
-    {
-        const string localRef = "refs/heads/";
-        if (scope.BranchRef is not { } branch) return "従来の記録";
-        var name = branch.StartsWith(localRef, StringComparison.Ordinal) ? branch[localRef.Length..] : branch;
-        if (_historyScopes.Count(item => item.BranchRef == branch) == 1) return name;
-        return $"{name} ({scope.RepositoryKey})";
-    }
 
     private bool IsDisplayed(DisplayedScope? expected) => expected is not null && ReferenceEquals(expected, _displayedScope)
         && !_stop.IsCancellationRequested;
@@ -74,7 +64,6 @@ public partial class Capture
         if (current) return true;
         ResetScopeContent();
         _displayedScope = null;
-        _exportFileScopeLabel = null;
         return false;
     }
 
@@ -190,8 +179,6 @@ public partial class Capture
         var scope = _historyScopes.FirstOrDefault(item => item.RecordId == chosen);
         _scopeError = _profile is null || scope is not null ? null
             : error ?? "現在のブランチを特定できません。ブランチを確認して再試行してください。";
-        _exportFileScopeLabel = scope?.BranchRef is not null ? ExportBranchFileLabel(scope)
-            : scope is not null && ShowHistoryScopes && _currentRecordId != _profileId ? "従来の記録" : null;
         var boundary = TracksCurrentScope || chosen == current ? currentScope : default;
         if (!reload && (scope?.RecordId ?? 0) == _recordId && (scope is null || _displayedScope?.Boundary == boundary)) return;
 
@@ -210,7 +197,6 @@ public partial class Capture
                 DiscardCorrection();
                 _selected.Clear();
             }
-            if (_exportOpen) CloseEditors();
             _displayedScope = new(scope.RecordId, (++_viewSequence).ToString(System.Globalization.CultureInfo.InvariantCulture), boundary);
             // 取得停止で確定できるようになるのは、すでにプレビューした削除対象だけ。別の出現には切り替えない。
             if (endedHere && _rowDeletion is { } deletion) _rowDeletion = deletion with { Scope = _displayedScope };
@@ -236,7 +222,7 @@ public partial class Capture
         DiscardCorrection();
         _restoreFocus |= editorWasOpen;
         _focusFeed |= hadView && !editorWasOpen;
-        _focusEditor = _focusExportSave = _focusHistoryContent = false;
+        _focusEditor = _focusHistoryContent = false;
         _flowOpen = false;
         _flowGraph = null;
         _readFlowText = null;
@@ -261,7 +247,6 @@ public partial class Capture
         _selected.Clear();
         _filter = "all";
         _textSearchInput = _textSearch = _speakerSearchInput = _speakerSearch = "";
-        _exportIncludeTags = _exportExcludeTags = [];
     }
 
     private async Task LoadScopeListsAsync()
